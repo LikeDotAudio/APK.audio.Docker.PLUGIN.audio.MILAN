@@ -5,7 +5,7 @@ AVB / Milan AVDECC discovery, one container — one of the two holding NET_RAW.
 | | |
 |---|---|
 | **Recipe** | `Docker/docker-compose.yml` — no Dockerfile: it runs a binary from the shared plugin image built by `APK:plugins:Build` |
-| **Source** | `APK:BareMetal/PLUGINS/PLUGIN:audio:MILAN` (bin `apk-milan`, bus token `avb`) (not copied here: the plugin image builds it where it is) |
+| **Source** | `SRC/` (this repository — https://github.com/LikeDotAudio/APK.audio.Docker.PLUGIN.audio.MILAN.git) — bin `apk-milan`, bus token `avb`; built by the shared plugin image |
 | **Profile** | `l2` |
 | **Talks to** | the broker only |
 
