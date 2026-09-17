@@ -65,7 +65,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use apkaudio_contracts::agent_counters::Sampler;
 use apkaudio_contracts::agent_state::AgentReport;
-use apkaudio_contracts::device_publish::{Register, Sighting};
+use apkaudio_contracts::device_publish::Sighting;
 use apkaudio_contracts::device_record::DeviceRecordStatus;
 use apkaudio_contracts::presence;
 use apkaudio_contracts::topics::{sanitize_segment, TopicError};
@@ -236,10 +236,9 @@ pub fn run_listen_agent(mqtt_host: &str, mqtt_port: u16) {
     let vendors = apkaudio_maclookup::MacVendors::start();
 
     let mut known: HashMap<u64, Known> = HashMap::new();
-    // The entities as one document each, on the topic the NMOS bridge reads.
-    // The twenty retained attributes stay: they live under
-    // `System/Protocols/…`, which `element.rs` treats as an agent root.
-    let mut discovered = Register::new();
+    // The entities as one presence document each (PLAN-3318.01), through
+    // `apk_plugin_runner::presence`. The twenty retained attributes stay: they
+    // live under `System/Protocols/…`, which `element.rs` treats as an agent root.
     let mut buffer = [0u8; 2048];
 
     // Two monotonic counts, DECLARED at zero so the first sample carries both
@@ -264,7 +263,7 @@ pub fn run_listen_agent(mqtt_host: &str, mqtt_port: u16) {
                 let iface = by_index.get(&if_index).map(String::as_str).unwrap_or("?");
                 if let Ok(entity) = adp::parse_frame(&buffer[..len]) {
                     counters.inc("entitiesSeen");
-                    handle_entity(&entity, iface, &mqtt_client, &mut known, &mut discovered, &vendors);
+                    handle_entity(&entity, iface, &mqtt_client, &mut known, &vendors);
                 }
             }
             Ok(None) => {} // Read timeout: fall through to the expiry sweep.
@@ -273,7 +272,7 @@ pub fn run_listen_agent(mqtt_host: &str, mqtt_port: u16) {
                 return;
             }
         }
-        expire(&mqtt_client, &mut known, &mut discovered);
+        expire(&mqtt_client, &mut known);
 
         if last_counters.elapsed() >= COUNTERS_INTERVAL {
             last_counters = Instant::now();
@@ -339,7 +338,6 @@ fn handle_entity(
     iface: &str,
     mqtt_client: &rumqttc::Client,
     known: &mut HashMap<u64, Known>,
-    discovered: &mut Register,
     vendors: &apkaudio_maclookup::MacVendors,
 ) {
     match entity.message_type {
@@ -348,7 +346,7 @@ fn handle_entity(
             if let Some(k) = known.remove(&entity.entity_id) {
                 println!("   👋 [AVB] entity departing: {}", adp::format_id(entity.entity_id));
                 clear(mqtt_client, &k.entity_segment);
-                retract_record(mqtt_client, discovered, entity.entity_id);
+                presence_gone(entity.entity_id);
             }
             return;
         }
@@ -426,7 +424,7 @@ fn handle_entity(
     // not changed publishes nothing at all, and the explorer stops reprinting
     // the same tree. The FIRST announcement still writes all twenty, because
     // an empty map matches nothing.
-    // The same entity as a DeviceRecord.
+    // The same entity as presence — active since its first announcement.
     //
     // IDENTITY IS THE ENTITY ID — an EUI-64 the device burns in, which is as
     // stable as identity gets on this bench and is why `adp::format_id` is
@@ -451,21 +449,7 @@ fn handle_entity(
             entity.talker_stream_sources, entity.listener_stream_sinks
         ))
         .status(DeviceRecordStatus::Identified);
-    match discovered.observe(&sighting, now_secs as i64 * 1_000) {
-        Ok(Some(publication)) => {
-            let _ = mqtt_client.publish(
-                publication.topic,
-                rumqttc::QoS::AtLeastOnce,
-                true,
-                publication.payload.into_bytes(),
-            );
-        }
-        Ok(None) => {}
-        Err(e) => eprintln!(
-            "   ⚠️  [AVB] {} not published as a DeviceRecord: {e}",
-            adp::format_id(entity.entity_id)
-        ),
-    }
+    apk_plugin_runner::presence::seen(&sighting, Some(&prefix));
 
     let mut published = previous
         .map(|k| k.published.clone())
@@ -504,7 +488,6 @@ fn handle_entity(
 fn expire(
     mqtt_client: &rumqttc::Client,
     known: &mut HashMap<u64, Known>,
-    discovered: &mut Register,
 ) {
     let now = Instant::now();
     let stale: Vec<u64> = known
@@ -516,7 +499,7 @@ fn expire(
         if let Some(k) = known.remove(&id) {
             println!("   ⌛ [AVB] {} stopped announcing — clearing", adp::format_id(id));
             clear(mqtt_client, &k.entity_segment);
-            retract_record(mqtt_client, discovered, id);
+            presence_gone(id);
         }
     }
 }
@@ -532,6 +515,8 @@ fn clear(mqtt_client: &rumqttc::Client, entity_segment: &str) {
             Vec::new(),
         );
     }
+    // And the row's link to its presence, which is not one of ENTITY_KEYS.
+    apk_plugin_runner::presence::unlink(&prefix);
 }
 
 #[cfg(test)]
@@ -557,21 +542,13 @@ mod tests {
     }
 }
 
-/// Clear an entity's DeviceRecord when it departs or lapses.
+/// An entity departed or lapsed: inactive since now. PLAN-3318.01.
 ///
 /// By id, because an id is all a departure carries: `ENTITY_DEPARTING` has no
 /// capabilities, no model and no interface, so there is no sighting to rebuild
-/// — and none is needed. The register remembers the topic it wrote.
-fn retract_record(mqtt_client: &rumqttc::Client, discovered: &mut Register, entity_id: u64) {
-    let device_id = format!("avb:{}", adp::format_id(entity_id));
-    if let Some(publication) = discovered.retract_id(&device_id) {
-        let _ = mqtt_client.publish(
-            publication.topic,
-            rumqttc::QoS::AtLeastOnce,
-            true,
-            Vec::new(),
-        );
-    }
+/// — and none is needed. The D2 id of an entity is its serial, the entity id.
+fn presence_gone(entity_id: u64) {
+    apk_plugin_runner::presence::gone(&format!("avb:{}", adp::format_id(entity_id)));
 }
 
 /// This crate's own self test — what it can prove about itself with nothing
