@@ -1,0 +1,32 @@
+# APK:plugin:MILAN — AVB / Milan AVDECC discovery, one container — one of the two holding NET_RAW.
+#     COMPOSE_PROFILES=l2 docker compose -f 'APK:PODS/POD:APK/APK:plugin:MILAN/Docker/docker-compose.yml' up -d --build
+# Normally started with the other plugins, by node role (see APK:plugins:Build):
+#     COMPOSE_PROFILES=discovery,l2 docker compose -f 'APK:PODS/POD:APK/APK:plugins:Build/Docker/docker-compose.yml' up -d
+# The image, the capability floor, the broker variables and the healthcheck are
+# the base service in APK:plugins:Build/Docker/plugin-base.yml; this file says
+# only what is THIS plugin's. No bind mounts, so no `bind:` sub-key to carry.
+
+# ONE PROJECT WITH THE REST (`apk-audio`), so the plugins clump with the node.
+name: apk-audio
+
+services:
+  milan:
+    extends:
+      file: "../../APK:plugins:Build/Docker/plugin-base.yml"
+      service: plugin-host
+    container_name: Plugin-MILAN
+    command: ["apk-milan"]
+    profiles: [l2]
+    # ONE OF THE TWO PLUGINS HOLDING A RAW CAPABILITY. AVDECC is Layer 2 over
+    # AF_PACKET. The binary carries the file capability (APK:plugins:Build's
+    # Dockerfile); this grant is what keeps it in the bounding set. Either half
+    # alone fails silently, and the agent reports "raw packet capture denied".
+    cap_add: [NET_RAW, NET_ADMIN]
+
+volumes:
+  # LOGGER STORAGE — owned by DATABSE:volume:Log STORAGE, which is up first.
+  apk-audio-logs:
+    name: apk-audio-logs
+    external: true
+  mac-lookup-cache:
+    name: apk-audio-mac-lookup-cache
