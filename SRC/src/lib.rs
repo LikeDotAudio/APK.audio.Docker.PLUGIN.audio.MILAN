@@ -138,6 +138,30 @@ const MIN_VALID_SECS: u64 = 10;
 /// matters, because `intervalMs` travels in the payload and a consumer uses it
 /// to tell a missing sample from an idle agent.
 const COUNTERS_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Every publish this agent makes: at most once, never retained, never stored.
+///
+/// The one combination MQTT offers that the broker neither stores on the topic,
+/// nor queues for an absent subscriber, nor writes to its persistence file. An
+/// AVDECC entity is on the network or it is not; a retained copy of its
+/// attributes goes on asserting a device that has been unracked, and the agent
+/// that would correct it need not be running.
+fn say(mqtt_client: &rumqttc::Client, topic: impl Into<String>, payload: impl Into<Vec<u8>>) {
+    let _ = mqtt_client.publish(topic.into(), rumqttc::QoS::AtMostOnce, false, payload.into());
+}
+
+/// Say every known entity's attributes again, from values already in hand.
+fn restate(mqtt_client: &rumqttc::Client, known: &HashMap<u64, Known>) {
+    for entry in known.values() {
+        let prefix = format!(
+            "APK.audio/System/Protocols/avb/Device/{}",
+            entry.entity_segment
+        );
+        for (key, value) in &entry.published {
+            say(mqtt_client, format!("{prefix}/{key}"), value.clone().into_bytes());
+        }
+    }
+}
 const COUNTERS_INTERVAL_MS: u64 = COUNTERS_INTERVAL.as_millis() as u64;
 
 
@@ -221,10 +245,13 @@ pub fn run_listen_agent(mqtt_host: &str, mqtt_port: u16) {
     println!("🔎 [AVB] listening for AVDECC (ADP) on {names:?}");
     // The interface names were already in `detail` as prose; they are now also
     // a field, so a display can match on them rather than parse a sentence.
-    report(
-        &mqtt_client,
+    // Kept in hand, not just sent: unretained, this account is true for one
+    // restate interval at a time and has to be said again for as long as it
+    // holds.
+    let state_publications = publications_of(
         AgentReport::listening("avb", &names.join(", ")).map(|a| a.on(&names)),
     );
+    restate_state(&mqtt_client, &state_publications);
     let sent = send_discover(&socket, &interfaces);
     if !sent.is_empty() {
         println!("   📣 [AVB] ENTITY_DISCOVER sent on {sent:?}");
@@ -272,11 +299,19 @@ pub fn run_listen_agent(mqtt_host: &str, mqtt_port: u16) {
                 return;
             }
         }
-        expire(&mqtt_client, &mut known);
+        expire(&mut known);
 
         if last_counters.elapsed() >= COUNTERS_INTERVAL {
             last_counters = Instant::now();
             report_counters(&mqtt_client, &counters);
+            // The restate rides this same tick. Nothing is kept, so the
+            // picture is on the bus only for as long as it keeps being
+            // stated. ADP announcements do repeat, but on the entity's own
+            // `valid_time` schedule rather than ours, and a subscriber that
+            // connects between them must not meet an empty tree in front of a
+            // live network.
+            restate(&mqtt_client, &known);
+            restate_state(&mqtt_client, &state_publications);
         }
     }
 }
@@ -289,9 +324,9 @@ pub fn run_listen_agent(mqtt_host: &str, mqtt_port: u16) {
 /// site it is a bare bool and that failure is one `true` away.
 fn report_counters(mqtt_client: &rumqttc::Client, counters: &Sampler) {
     match counters.publication(unix_ms_now()) {
-        Ok((topic, payload, retain)) => {
-            let _ = mqtt_client.publish(topic, rumqttc::QoS::AtLeastOnce, retain, payload);
-        }
+        // The contract's retain flag is ignored here, as everywhere in this
+        // agent: `say` is the only way out.
+        Ok((topic, payload, _retain)) => say(mqtt_client, topic, payload),
         // A malformed sample is a bug in this agent, not a reason to stop
         // capturing: say so and keep listening.
         Err(e) => eprintln!("⚠️  [AVB] counters not published: {e}"),
@@ -319,16 +354,36 @@ fn unix_ms_now() -> i64 {
 /// The topics, the words and the retain flag belong to `agent_state` now —
 /// this crate and `apkaudio-ptp` each carried a private copy of them, which is
 /// a convention rather than a contract.
-fn report(mqtt_client: &rumqttc::Client, account: Result<AgentReport, TopicError>) {
+/// The retain flag is NOT honoured here. `agent_state` says to retain, which
+/// is right for an agent that announces its state once at startup and wrong for
+/// this one: unkept, a single startup publish would be heard by whoever was
+/// subscribed in that instant and by nobody else ever. The entries are returned
+/// rather than sent, and the caller restates them on the same timer as
+/// everything else.
+fn publications_of(account: Result<AgentReport, TopicError>) -> Vec<(String, Vec<u8>)> {
     match account.and_then(|a| a.publications()) {
-        Ok(entries) => {
-            for (topic, payload, retain) in entries {
-                let _ = mqtt_client.publish(topic, rumqttc::QoS::AtLeastOnce, retain, payload);
-            }
-        }
+        Ok(entries) => entries
+            .into_iter()
+            .map(|(topic, payload, _retain)| (topic, payload))
+            .collect(),
         // `avb` is a literal this crate owns, so a failure here is a bug in
         // this file rather than a bus condition.
-        Err(e) => eprintln!("⚠️  [AVB] agent state not published: {e}"),
+        Err(e) => {
+            eprintln!("⚠️  [AVB] agent state not published: {e}");
+            Vec::new()
+        }
+    }
+}
+
+fn report(mqtt_client: &rumqttc::Client, account: Result<AgentReport, TopicError>) {
+    restate_state(mqtt_client, &publications_of(account));
+}
+
+/// Say the agent's state again — an unkept statement has a shelf life of one
+/// restate interval.
+fn restate_state(mqtt_client: &rumqttc::Client, entries: &[(String, Vec<u8>)]) {
+    for (topic, payload) in entries {
+        say(mqtt_client, topic.clone(), payload.clone());
     }
 }
 
@@ -345,7 +400,12 @@ fn handle_entity(
         MessageType::EntityDeparting => {
             if let Some(k) = known.remove(&entity.entity_id) {
                 println!("   👋 [AVB] entity departing: {}", adp::format_id(entity.entity_id));
-                clear(mqtt_client, &k.entity_segment);
+                // Nothing to clear: dropping it from `known` drops it from the
+                // next restate, which is how an unkept entity leaves the bus.
+                apk_plugin_runner::presence::unlink(&format!(
+                    "APK.audio/System/Protocols/avb/Device/{}",
+                    k.entity_segment
+                ));
                 presence_gone(entity.entity_id);
             }
             return;
@@ -451,19 +511,15 @@ fn handle_entity(
         .status(DeviceRecordStatus::Identified);
     apk_plugin_runner::presence::seen(&sighting, Some(&prefix));
 
+    // EVERY attribute, EVERY announcement — and again on the restate timer.
+    // The dedupe that used to live here was free only while the broker held
+    // the last copy; unkept, a skipped write is a value no later subscriber
+    // can ever see. The map is kept as the restate register, not as a filter.
     let mut published = previous
         .map(|k| k.published.clone())
         .unwrap_or_else(|| HashMap::with_capacity(ENTITY_KEYS.len()));
     for (key, value) in ENTITY_KEYS.iter().zip(values) {
-        if published.get(key).is_some_and(|p| *p == value) {
-            continue;
-        }
-        let _ = mqtt_client.publish(
-            format!("{prefix}/{key}"),
-            rumqttc::QoS::AtLeastOnce,
-            true,
-            value.clone().into_bytes(),
-        );
+        say(mqtt_client, format!("{prefix}/{key}"), value.clone().into_bytes());
         published.insert(key, value);
     }
 
@@ -485,10 +541,7 @@ fn handle_entity(
 /// `ENTITY_DEPARTING` only arrives on a clean shutdown. A pulled cable produces
 /// silence, and `valid_time` is the entity's own statement of how long its last
 /// announcement should be trusted — so it, not a fixed constant, sets expiry.
-fn expire(
-    mqtt_client: &rumqttc::Client,
-    known: &mut HashMap<u64, Known>,
-) {
+fn expire(known: &mut HashMap<u64, Known>) {
     let now = Instant::now();
     let stale: Vec<u64> = known
         .iter()
@@ -497,31 +550,55 @@ fn expire(
         .collect();
     for id in stale {
         if let Some(k) = known.remove(&id) {
-            println!("   ⌛ [AVB] {} stopped announcing — clearing", adp::format_id(id));
-            clear(mqtt_client, &k.entity_segment);
+            println!("   ⌛ [AVB] {} stopped announcing — dropped", adp::format_id(id));
+            // No topics to clear. Unkept, an entity leaves the bus by dropping
+            // out of `known` and so out of the next restate; what still needs
+            // saying is presence, which is retained and the runner's.
+            apk_plugin_runner::presence::unlink(&format!(
+                "APK.audio/System/Protocols/avb/Device/{}",
+                k.entity_segment
+            ));
             presence_gone(id);
         }
     }
 }
 
-/// Empty retained payloads delete the entity's topics.
-fn clear(mqtt_client: &rumqttc::Client, entity_segment: &str) {
-    let prefix = format!("APK.audio/System/Protocols/avb/Device/{entity_segment}");
-    for key in ENTITY_KEYS {
-        let _ = mqtt_client.publish(
-            format!("{prefix}/{key}"),
-            rumqttc::QoS::AtLeastOnce,
-            true,
-            Vec::new(),
-        );
-    }
-    // And the row's link to its presence, which is not one of ENTITY_KEYS.
-    apk_plugin_runner::presence::unlink(&prefix);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The unkept policy, enforced rather than merely documented.
+    ///
+    /// Every publish in this agent goes through `say`, the single place the QoS
+    /// and retain flags are chosen. Most other agents in this tree publish
+    /// retained at QoS 1, so reaching for the client directly is the natural
+    /// thing for a later edit to do — and one such call would put a AVDECC entity's attributes
+    /// back into the broker's store, where it keeps answering after the thing
+    /// it describes has left the network. Checked at the source rather than
+    /// left to review.
+    ///
+    /// The needles are assembled at runtime: spelled out literally they would
+    /// appear in this test and match themselves.
+    #[test]
+    fn nothing_this_agent_publishes_is_kept() {
+        let source = include_str!("lib.rs");
+        let call = format!(".{}(", "publish");
+        assert_eq!(
+            source.matches(&call).count(),
+            1,
+            "every publish must go through say(); found a direct client call"
+        );
+
+        let unkept = format!("QoS::At{}Once, false", "Most");
+        assert!(source.contains(&unkept), "say() must publish QoS 0, not retained");
+
+        for kept in [format!("At{}Once", "Least"), format!("Exactly{}", "Once")] {
+            assert!(
+                !source.contains(&kept),
+                "{kept} would queue this agent's messages for absent subscribers"
+            );
+        }
+    }
 
     #[test]
     fn entity_ids_survive_topic_sanitising() {
