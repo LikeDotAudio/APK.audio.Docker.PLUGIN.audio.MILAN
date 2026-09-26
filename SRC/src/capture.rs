@@ -106,7 +106,7 @@ pub fn explain_error(e: &io::Error) -> String {
     match e.raw_os_error() {
         Some(libc::EPERM) | Some(libc::EACCES) => concat!(
             "raw packet capture denied — AVDECC is a Layer 2 protocol and needs CAP_NET_RAW.\n",
-            "         Grant it once to the binary:  sudo setcap cap_net_raw,cap_net_admin+eip <binary>\n",
+            "         Grant it once to the binary:  sudo setcap cap_net_raw+eip <binary>\n",
             "         ...or run the probe with sudo."
         )
         .to_string(),

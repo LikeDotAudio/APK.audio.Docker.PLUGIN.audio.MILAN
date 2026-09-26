@@ -1,7 +1,7 @@
-# APK:plugin:MILAN — AVB / Milan AVDECC discovery, one container — one of the two holding NET_RAW.
-#     COMPOSE_PROFILES=l2 docker compose -f 'APK:PODS/POD:APK_THICK/APK:plugin:MILAN/Docker/docker-compose.yml' up -d --build
+# APK:plugin:MILAN — AVB / Milan AVDECC discovery, one container — one of the four holding NET_RAW.
+#     COMPOSE_PROFILES=l2 docker compose -f 'PODS/POD:THICK/plugin/plugin:MILAN/Docker/docker-compose.yml' up -d --build
 # Normally started with the other plugins, by node role (see discovery):
-#     COMPOSE_PROFILES=discovery,l2 docker compose -f 'APK:PODS/POD:APK_THICK/discovery/Docker/docker-compose.yml' up -d
+#     COMPOSE_PROFILES=discovery,l2 docker compose -f 'PODS/POD:THICK/discovery/Docker/docker-compose.yml' up -d
 # The image, the capability floor, the broker variables and the healthcheck are
 # the base service in discovery/Docker/plugin-base.yml; this file says
 # only what is THIS plugin's. No bind mounts, so no `bind:` sub-key to carry.
@@ -17,11 +17,16 @@ services:
     container_name: Plugin-MILAN
     command: ["apk-milan"]
     profiles: [l2]
-    # ONE OF THE TWO PLUGINS HOLDING A RAW CAPABILITY. AVDECC is Layer 2 over
-    # AF_PACKET. The binary carries the file capability (APK:plugins:Build's
-    # Dockerfile); this grant is what keeps it in the bounding set. Either half
-    # alone fails silently, and the agent reports "raw packet capture denied".
-    cap_add: [NET_RAW, NET_ADMIN]
+    # NET_RAW AND NOTHING ELSE. AVDECC is Layer 2 over AF_PACKET. The binary
+    # carries the file capability (discovery's Dockerfile); this grant is what
+    # keeps it in the bounding set. Either half alone fails, and the agent
+    # reports "raw packet capture denied".
+    # NO NET_ADMIN: joining 91:E0:F0:01:00:00 is PACKET_ADD_MEMBERSHIP with
+    # PACKET_MR_MULTICAST on the socket we already own (capture.rs), which the
+    # kernel allows to any holder of the raw socket — Plugin-PTP joins its
+    # groups the same way with no NET_ADMIN. Promiscuous mode, the one thing
+    # that would need it, is refused by design (capture.rs header).
+    cap_add: [NET_RAW]
 
 volumes:
   # LOGGER STORAGE — owned by DATABSE:volume:Log STORAGE, which is up first.

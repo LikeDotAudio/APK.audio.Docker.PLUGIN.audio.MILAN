@@ -44,8 +44,13 @@
 //! # Topics
 //!
 //! ```text
-//! APK.audio/System/Protocols/avb/Device/{entity_id}/{key}
+//! APK.audio/System/Protocols/avb/Device/{entity_id}   ← one JSON document
 //! ```
+//!
+//! ONE TOPIC PER ENTITY, AND ITS WHOLE PAYLOAD IS A JSON OBJECT. It used to be
+//! twenty topics, one per attribute, every one of them rewritten on every ADP
+//! heartbeat — a screenful of "changes" per device every few seconds that
+//! changed nothing. An entity is one fleeting statement, so it is one message.
 //!
 //! Keyed by entity ID rather than by name because ADP carries no name — the
 //! entity's human-readable name lives in the descriptor tree, which is exactly
@@ -70,59 +75,29 @@ use apkaudio_contracts::device_record::DeviceRecordStatus;
 use apkaudio_contracts::presence;
 use apkaudio_contracts::topics::{sanitize_segment, TopicError};
 
-/// Retained attribute keys per entity. Order here is the UI column order.
-///
-/// `vendor` follows `oui` because it is that column read aloud: the OUI is the
-/// IEEE block, the vendor is who IEEE gave it to. The table already carried the
-/// number and never the name.
-pub const ENTITY_KEYS: [&str; 20] = [
-    "entity_id",
-    "mac",
-    "oui",
-    "vendor",
-    "interface",
-    "entity_model_id",
-    "talker_sources",
-    "talker_capabilities",
-    "listener_sinks",
-    "listener_capabilities",
-    "entity_capabilities",
-    "gptp_grandmaster",
-    "gptp_domain",
-    "milan",
-    "available_index",
-    "configuration_index",
-    "valid_time_s",
-    "status",
-    // `-1` for as long as the entity is announcing — see
-    // `apkaudio_contracts::presence`. It used to be `now`, which is why this
-    // agent reprinted all nineteen of its topics every few seconds: a field
-    // that is always new defeats change-only publishing for the whole entity.
-    "last_online",
-    "online_since",
-];
 
 /// A currently-known entity and when its announcement expires.
 struct Known {
     entity_segment: String,
     expires_at: Instant,
-    /// Detects a device that changed configuration under us — worth logging,
-    /// because any cached enumeration elsewhere is now stale.
+    /// ADP increments this on EVERY announcement. It is published, but it is
+    /// not what decides whether there is anything new to say — see `stable`.
     available_index: u32,
     /// Unix seconds this spell of being online began. Stamped on the first
     /// announcement and carried across every one after it, which is what makes
     /// `online_since` a constant a device can be silent about.
     online_since: u64,
-    /// What was last published per key, so an announcement that says nothing
-    /// new writes nothing. ADP re-announces on the entity's own `valid_time` —
-    /// as often as every second — and nineteen retained topics per heartbeat
-    /// per device is the traffic this map exists to not send.
-    ///
-    /// Held here rather than in one map beside `known` so that dropping the
-    /// entity drops its memory in the same act: a `published` map that
-    /// outlives the retraction is an entity that comes back and publishes
-    /// nothing, because everything still "matches" what was cleared.
-    published: HashMap<&'static str, String>,
+    /// Every interface this entity has been heard on this spell. A device on
+    /// a switch this host reaches twice (wired and Wi-Fi, a bridge) arrives on
+    /// each of them in turn; a single `interface` field flipped between them
+    /// and made every heartbeat a change.
+    interfaces: std::collections::BTreeSet<String>,
+    /// The entity as one JSON object — everything its announcement carried.
+    /// Restated on the timer so a late subscriber still gets it.
+    document: String,
+    /// The same document without `available_index`, which ADP bumps on every
+    /// heartbeat. A heartbeat whose `stable` matches writes nothing.
+    stable: String,
 }
 
 /// Floor for the announcement validity window.
@@ -130,6 +105,10 @@ struct Known {
 /// `valid_time` is entity-supplied and a device announcing a very short window
 /// would otherwise flicker in and out of the UI on one dropped frame.
 const MIN_VALID_SECS: u64 = 10;
+
+/// How far `available_index` must fall before it counts as a restart rather
+/// than a duplicate frame arriving late on a second interface.
+const RESTART_FALL: u32 = 16;
 
 /// How often this agent publishes its `AgentCounters` sample (PLAN-34.02).
 ///
@@ -150,16 +129,16 @@ fn say(mqtt_client: &rumqttc::Client, topic: impl Into<String>, payload: impl In
     let _ = mqtt_client.publish(topic.into(), rumqttc::QoS::AtMostOnce, false, payload.into());
 }
 
-/// Say every known entity's attributes again, from values already in hand.
+/// The one topic an entity is said on. No leaf below it: the payload is the
+/// entity.
+fn device_topic(entity_segment: &str) -> String {
+    format!("APK.audio/System/Protocols/avb/Device/{entity_segment}")
+}
+
+/// Say every known entity again, from documents already in hand.
 fn restate(mqtt_client: &rumqttc::Client, known: &HashMap<u64, Known>) {
     for entry in known.values() {
-        let prefix = format!(
-            "APK.audio/System/Protocols/avb/Device/{}",
-            entry.entity_segment
-        );
-        for (key, value) in &entry.published {
-            say(mqtt_client, format!("{prefix}/{key}"), value.clone().into_bytes());
-        }
+        say(mqtt_client, device_topic(&entry.entity_segment), entry.document.clone());
     }
 }
 const COUNTERS_INTERVAL_MS: u64 = COUNTERS_INTERVAL.as_millis() as u64;
@@ -264,8 +243,8 @@ pub fn run_listen_agent(mqtt_host: &str, mqtt_port: u16) {
 
     let mut known: HashMap<u64, Known> = HashMap::new();
     // The entities as one presence document each (PLAN-3318.01), through
-    // `apk_plugin_runner::presence`. The twenty retained attributes stay: they
-    // live under `System/Protocols/…`, which `element.rs` treats as an agent root.
+    // `apk_plugin_runner::presence`, beside the one unkept JSON document each
+    // under `System/Protocols/avb/Device/`.
     let mut buffer = [0u8; 2048];
 
     // Two monotonic counts, DECLARED at zero so the first sample carries both
@@ -398,14 +377,10 @@ fn handle_entity(
     match entity.message_type {
         MessageType::EntityDiscover => return, // Another controller asking, not a device.
         MessageType::EntityDeparting => {
-            if let Some(k) = known.remove(&entity.entity_id) {
+            if known.remove(&entity.entity_id).is_some() {
                 println!("   👋 [AVB] entity departing: {}", adp::format_id(entity.entity_id));
                 // Nothing to clear: dropping it from `known` drops it from the
                 // next restate, which is how an unkept entity leaves the bus.
-                apk_plugin_runner::presence::unlink(&format!(
-                    "APK.audio/System/Protocols/avb/Device/{}",
-                    k.entity_segment
-                ));
                 presence_gone(entity.entity_id);
             }
             return;
@@ -418,90 +393,54 @@ fn handle_entity(
     }
 
     let entity_segment = sanitize_segment(&adp::format_id(entity.entity_id));
-    let prefix = format!("APK.audio/System/Protocols/avb/Device/{entity_segment}");
+    let topic = device_topic(&entity_segment);
 
     let now_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
     // First announcement of this spell sets the stamp; every one after it
-    // reuses it. A re-arrival gets a new stamp because `expire`/`clear` drops
-    // the `Known` that carried the old one.
-    let online_since = known
-        .get(&entity.entity_id)
-        .map(|k| k.online_since)
-        .unwrap_or(now_secs);
-
-    let join = |names: Vec<&'static str>| {
-        if names.is_empty() { "-".to_string() } else { names.join(" | ") }
-    };
-
-    let values = [
-        adp::format_id(entity.entity_id),
-        adp::format_mac(&entity.source_mac),
-        adp::format_oui(&entity.source_mac),
-        // Non-blocking: a manufacturer not seen before is unknown on this
-        // announcement and named on the next one. ADP re-announces on its own
-        // valid_time, so the name lands without anything having to poll.
-        vendors
-            .vendor(&adp::format_mac(&entity.source_mac))
-            .unwrap_or_else(|| "-".to_string()),
-        iface.to_string(),
-        adp::format_id(entity.entity_model_id),
-        entity.talker_stream_sources.to_string(),
-        join(entity.talker_capability_names()),
-        entity.listener_stream_sinks.to_string(),
-        join(entity.listener_capability_names()),
-        join(entity.entity_capability_names()),
-        adp::format_id(entity.gptp_grandmaster_id),
-        entity.gptp_domain_number.to_string(),
-        entity.milan_assessment().to_string(),
-        entity.available_index.to_string(),
-        entity.current_configuration_index.to_string(),
-        entity.valid_time_secs.to_string(),
-        "identified".to_string(),
-        presence::ONLINE_NOW.to_string(),
-        online_since.to_string(),
-    ];
-
+    // reuses it. A re-arrival gets a new stamp because `expire` drops the
+    // `Known` that carried the old one.
     let previous = known.get(&entity.entity_id);
+    let online_since = previous.map(|k| k.online_since).unwrap_or(now_secs);
+
+    let mac = adp::format_mac(&entity.source_mac);
+    // Non-blocking: a manufacturer not seen before is unknown on this
+    // announcement and named on the next one. ADP re-announces on its own
+    // valid_time, so the name lands without anything having to poll.
+    let vendor = vendors.vendor(&mac).unwrap_or_else(|| "-".to_string());
+    let mut interfaces = previous.map(|k| k.interfaces.clone()).unwrap_or_default();
+    interfaces.insert(iface.to_string());
+
     match previous {
         None => println!("   ✅ [AVB] entity available on {iface}: {}", entity.summary()),
-        Some(k) if k.available_index != entity.available_index => {
-            // available_index only moves when the device's own state changed.
-            println!(
-                "   🔄 [AVB] {} changed configuration (available_index {} -> {})",
-                adp::format_id(entity.entity_id),
-                k.available_index,
-                entity.available_index
-            );
-        }
-        Some(_) => {} // Routine heartbeat; nothing changed, so nothing is published.
+        // available_index climbs by one per announcement. The same frame
+        // heard on two interfaces arrives out of order, so a step back of a
+        // few is a duplicate; only a real fall says the entity restarted.
+        Some(k) if entity.available_index.saturating_add(RESTART_FALL) < k.available_index => println!(
+            "   🔄 [AVB] {} restarted (available_index {} -> {})",
+            adp::format_id(entity.entity_id),
+            k.available_index,
+            entity.available_index
+        ),
+        Some(_) => {}
     }
 
-    // Only what actually differs. Every value in `values` is now stable while
-    // the entity is up — including both presence fields — so a device that has
-    // not changed publishes nothing at all, and the explorer stops reprinting
-    // the same tree. The FIRST announcement still writes all twenty, because
-    // an empty map matches nothing.
     // The same entity as presence — active since its first announcement.
     //
     // IDENTITY IS THE ENTITY ID — an EUI-64 the device burns in, which is as
     // stable as identity gets on this bench and is why `adp::format_id` is
-    // already the join key for everything above. The class says "Audio
-    // Interface" because an AVB entity is usually both talker and listener,
-    // and that is the word `element.rs::KEYWORDS` maps to source+destination;
-    // an entity that is only one of the two says so in `notes` rather than
-    // having the class narrowed on its behalf, since ADP reports the
-    // capability and the bridge is the layer that reads it.
-    let sighting = Sighting::new("avb", &adp::format_mac(&entity.source_mac))
+    // the join key for everything here. The class says "Audio Interface"
+    // because an AVB entity is usually both talker and listener, and that is
+    // the word `element.rs::KEYWORDS` maps to source+destination.
+    //
+    // No detail prefix is handed to presence: it would write a RETAINED
+    // `{device}/presence_topic` leaf under this entity. The link rides inside
+    // the document instead, and goes when the document does.
+    let sighting = Sighting::new("avb", &mac)
         .class("Audio Interface")
-        .made_by(
-            &vendors
-                .vendor(&adp::format_mac(&entity.source_mac))
-                .unwrap_or_else(|| "-".to_string()),
-            &adp::format_id(entity.entity_model_id),
-        )
+        .made_by(&vendor, &adp::format_id(entity.entity_model_id))
         .serial(&adp::format_id(entity.entity_id))
         .raw_idn(&adp::format_id(entity.entity_model_id))
         .notes(&format!(
@@ -509,18 +448,21 @@ fn handle_entity(
             entity.talker_stream_sources, entity.listener_stream_sinks
         ))
         .status(DeviceRecordStatus::Identified);
-    apk_plugin_runner::presence::seen(&sighting, Some(&prefix));
+    apk_plugin_runner::presence::seen(&sighting, None);
 
-    // EVERY attribute, EVERY announcement — and again on the restate timer.
-    // The dedupe that used to live here was free only while the broker held
-    // the last copy; unkept, a skipped write is a value no later subscriber
-    // can ever see. The map is kept as the restate register, not as a filter.
-    let mut published = previous
-        .map(|k| k.published.clone())
-        .unwrap_or_else(|| HashMap::with_capacity(ENTITY_KEYS.len()));
-    for (key, value) in ENTITY_KEYS.iter().zip(values) {
-        say(mqtt_client, format!("{prefix}/{key}"), value.clone().into_bytes());
-        published.insert(key, value);
+    let heard_on = interfaces.iter().cloned().collect::<Vec<_>>().join(", ");
+    let mut body = entity_document(entity, &heard_on, &vendor, online_since, sighting.topic().ok());
+    let document = body.to_string();
+    if let Some(map) = body.as_object_mut() {
+        map.remove("available_index");
+    }
+    let stable = body.to_string();
+
+    // Said when it differs, and otherwise left to the restate timer. ADP
+    // heartbeats as often as every couple of seconds and, `available_index`
+    // aside, nearly every one is identical.
+    if previous.map(|k| &k.stable) != Some(&stable) {
+        say(mqtt_client, topic, document.clone());
     }
 
     let valid = Duration::from_secs((entity.valid_time_secs as u64).max(MIN_VALID_SECS));
@@ -531,9 +473,60 @@ fn handle_entity(
             expires_at: Instant::now() + valid,
             available_index: entity.available_index,
             online_since,
-            published,
+            interfaces,
+            document,
+            stable,
         },
     );
+}
+
+/// Everything the announcement said about one entity, as one JSON object —
+/// every ADP field, each capability bitfield both decoded and raw, plus what
+/// this agent adds: the interface it was heard on, the vendor behind the OUI,
+/// the Milan assessment and the presence stamps.
+fn entity_document(
+    entity: &AdpEntity,
+    iface: &str,
+    vendor: &str,
+    online_since: u64,
+    presence_topic: Option<String>,
+) -> serde_json::Value {
+    let join = |names: Vec<&'static str>| {
+        if names.is_empty() { "-".to_string() } else { names.join(" | ") }
+    };
+    serde_json::json!({
+        "entity_id": adp::format_id(entity.entity_id),
+        "mac": adp::format_mac(&entity.source_mac),
+        "oui": adp::format_oui(&entity.source_mac),
+        "vendor": vendor,
+        "interface": iface,
+        "entity_model_id": adp::format_id(entity.entity_model_id),
+        "entity_capabilities": join(entity.entity_capability_names()),
+        "entity_capabilities_raw": format!("0x{:08X}", entity.entity_capabilities),
+        "talker_sources": entity.talker_stream_sources,
+        "talker_capabilities": join(entity.talker_capability_names()),
+        "talker_capabilities_raw": format!("0x{:04X}", entity.talker_capabilities),
+        "listener_sinks": entity.listener_stream_sinks,
+        "listener_capabilities": join(entity.listener_capability_names()),
+        "listener_capabilities_raw": format!("0x{:04X}", entity.listener_capabilities),
+        "controller_capabilities_raw": format!("0x{:08X}", entity.controller_capabilities),
+        "supports_aem": entity.supports_aem(),
+        "available_index": entity.available_index,
+        "gptp_grandmaster": adp::format_id(entity.gptp_grandmaster_id),
+        "gptp_domain": entity.gptp_domain_number,
+        "configuration_index": entity.current_configuration_index,
+        "identify_control_index": entity.identify_control_index,
+        "interface_index": entity.interface_index,
+        "association_id": adp::format_id(entity.association_id),
+        "valid_time_s": entity.valid_time_secs,
+        "milan": entity.milan_assessment(),
+        "status": "identified",
+        // `-1` for as long as the entity is announcing — see
+        // `apkaudio_contracts::presence`.
+        "last_online": presence::ONLINE_NOW,
+        "online_since": online_since,
+        "presence_topic": presence_topic,
+    })
 }
 
 /// Drop entities whose announcement validity has lapsed.
@@ -549,15 +542,11 @@ fn expire(known: &mut HashMap<u64, Known>) {
         .map(|(id, _)| *id)
         .collect();
     for id in stale {
-        if let Some(k) = known.remove(&id) {
+        if known.remove(&id).is_some() {
             println!("   ⌛ [AVB] {} stopped announcing — dropped", adp::format_id(id));
             // No topics to clear. Unkept, an entity leaves the bus by dropping
             // out of `known` and so out of the next restate; what still needs
-            // saying is presence, which is retained and the runner's.
-            apk_plugin_runner::presence::unlink(&format!(
-                "APK.audio/System/Protocols/avb/Device/{}",
-                k.entity_segment
-            ));
+            // saying is presence, which is the runner's.
             presence_gone(id);
         }
     }
@@ -611,11 +600,14 @@ mod tests {
         assert_eq!(sanitize_segment(""), "_");
     }
 
-    /// Every published key must have a value; a zip mismatch would silently
-    /// truncate the device's attributes in the UI.
+    /// One topic per entity, with nothing below it. A leaf under the device
+    /// topic is the twenty-topic shape coming back.
     #[test]
-    fn key_count_matches_published_value_count() {
-        assert_eq!(ENTITY_KEYS.len(), 20);
+    fn an_entity_is_one_topic() {
+        assert_eq!(
+            device_topic("00_0A_92_FF_FE_01_56_A3"),
+            "APK.audio/System/Protocols/avb/Device/00_0A_92_FF_FE_01_56_A3"
+        );
     }
 }
 
