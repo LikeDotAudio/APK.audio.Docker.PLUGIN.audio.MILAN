@@ -8,9 +8,9 @@ Is `PLUGIN.MILAN` deployed? Written by `.apk.scripts/smoke.py` from the module's
 
 | Check | Target | Result | Detail |
 |---|---|---|---|
-| pushed | [APK.audio.Docker.PLUGIN.audio.MILAN](https://github.com/LikeDotAudio/APK.audio.Docker.PLUGIN.audio.MILAN.git) | ❌ | 1 commit(s) not pushed |
+| pushed | [APK.audio.Docker.PLUGIN.audio.MILAN](https://github.com/LikeDotAudio/APK.audio.Docker.PLUGIN.audio.MILAN.git) | ❌ | 2 commit(s) not pushed |
 | container | `Plugin-MILAN` | ❌ | exited, unhealthy |
 
 Re-run: `python3 .apk.scripts/smoke.py PODS/POD.THICK/PLUGINS/PLUGIN.MILAN`
 
-<!-- smoke:sig 39573b45671f since 2026-10-30 12:51 EDT -->
+<!-- smoke:sig 9dc99d7d8690 since 2026-10-30 12:51 EDT -->
