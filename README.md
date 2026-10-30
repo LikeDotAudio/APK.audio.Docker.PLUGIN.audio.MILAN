@@ -142,3 +142,7 @@ What this code actually does, and where it does it.
 ---
 
 *© 2026 — Written & Maintained by Anthony P. Kuzub. MIT Licence.*
+
+<!-- wiki:smoke -->
+**Smoke test** — ❌ FAIL 0/2 since 2026-10-30 12:51 EDT — [results](Documentation/%F0%9F%A7%A9Manual%20and%20Artifacts/SMOKE.md)
+<!-- /wiki:smoke -->
