@@ -19,6 +19,12 @@ services:
       file: "../../../DISCOVERY.Engine/Docker/plugin-base.yml"
       service: plugin-host
     container_name: Plugin-MILAN
+    # WHAT THIS IS, said by the container itself (PLAN-3409.01): DockTor reads
+    # these with docker inspect, so its purpose and endpoint panes keep no list.
+    labels:
+      audio.apk.purpose: "AVB / Milan AVDECC discovery"
+      audio.apk.purpose.what: "apk-milan on host networking with NET_RAW and NET_ADMIN, reading AVDECC at Layer 2 over AF_PACKET and publishing under the bus token avb."
+      audio.apk.purpose.why: "AVDECC is not IP, so no socket-level listener can hear it. One of only two containers holding a raw capability; without it Milan entities are invisible."
     command: ["apk-milan"]
     profiles: [l2]
     # NET_RAW AND NOTHING ELSE. AVDECC is Layer 2 over AF_PACKET. The binary
