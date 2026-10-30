@@ -2,6 +2,8 @@
 
 AVB / Milan AVDECC discovery, one container — one of the four holding NET_RAW (with PTP, PING and the discovery engine), and it holds nothing else.
 
+**Wiki:** [Documentation/README.md](Documentation/README.md) — principles, architecture, delivery.
+
 | | |
 |---|---|
 | **Recipe** | `Docker/docker-compose.yml` — no Dockerfile: it `extends:` the `plugin-host` service in `PODS/POD.THICK/DISCOVERY.Engine/Docker/plugin-base.yml` and runs one binary from the shared `apk-plugins:local` image (target `plugins` of `DISCOVERY.Engine/Docker/Dockerfile`, which gives `apk-milan` the file capability `cap_net_raw+eip`) |
@@ -28,8 +30,9 @@ Was a thread in the old orchestrator's discovery worker, inside a process that h
    `entitiesSeen`), restates every known entity and restates its own agent state.
 
 If capture cannot start (no `CAP_NET_RAW`, no capturable interface) it says
-`unavailable` with the reason (`capture::explain_error`) and returns, and the
-runner exits the container.
+`unavailable` with the reason (`capture::explain_error`), restates that every
+30 s and retries the capture — it does not return, so the runner does not exit
+the container into a restart loop (LOOSE-milan-205-221).
 
 **ADP only.** It does not enumerate descriptors (AECP `READ_DESCRIPTOR`), reserve
 streams (SRP) or connect them (ACMP): a discovery tool does not change network
