@@ -201,24 +201,24 @@ pub fn run_listen_agent(mqtt_host: &str, mqtt_port: u16) {
         );
     });
 
-    let (socket, interfaces) = match start_capture() {
-        Ok(v) => v,
-        Err(e) => {
-            // Not a crash: on a host without CAP_NET_RAW this agent simply
-            // cannot run, and saying so once is more useful than a restart loop.
-            eprintln!("🛑 [AVB] {}", capture::explain_error(&e));
-            report(&mqtt_client, AgentReport::unavailable("avb", &capture::explain_error(&e)));
-            return;
-        }
+    // A host that cannot capture is a standing condition, not a crash: no
+    // CAP_NET_RAW, or no Ethernet interface yet. Returning here would hand the
+    // runner a finished hunter, which it exits 70 on, and Docker would restart
+    // the container into the same refusal forever. So the agent stays up and
+    // SAYS it is unavailable, restated on the counters cadence because the
+    // statement is unkept (it lives one interval at a time), and tries the
+    // capture again each time: an interface that comes up later just starts
+    // working. The process ending stays the runner's last will, not this.
+    let (socket, interfaces) = loop {
+        let reason = match start_capture() {
+            Ok((socket, interfaces)) if !interfaces.is_empty() => break (socket, interfaces),
+            Ok(_) => "no capturable Ethernet interfaces".to_string(),
+            Err(e) => capture::explain_error(&e),
+        };
+        eprintln!("🛑 [AVB] cannot listen: {reason} — saying so, retrying in {}s", COUNTERS_INTERVAL.as_secs());
+        report(&mqtt_client, AgentReport::unavailable("avb", &reason));
+        std::thread::sleep(COUNTERS_INTERVAL);
     };
-    if interfaces.is_empty() {
-        eprintln!("⚠️  [AVB] no capturable Ethernet interfaces — nothing to listen on");
-        report(
-            &mqtt_client,
-            AgentReport::unavailable("avb", "no capturable Ethernet interfaces"),
-        );
-        return;
-    }
 
     let names: Vec<&str> = interfaces.iter().map(|i| i.name.as_str()).collect();
     println!("🔎 [AVB] listening for AVDECC (ADP) on {names:?}");
