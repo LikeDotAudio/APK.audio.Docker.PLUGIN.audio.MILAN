@@ -1,23 +1,21 @@
 [package]
 name = "apkaudio-milan"
 version = "0.1.0"
-edition.workspace = true
-workspace = "../../../DISCOVERY.Engine/SRC"
-
+edition = "2024"
 # AVB is Layer 2, so this crate shares nothing with the AES67 agents: no SDP
 # parser, no IP socket. It needs libc directly for AF_PACKET raw capture, which
 # std does not expose.
 [dependencies]
 # The container entry point in src/bin/apk-milan.rs (PLAN-3316.01).
-apk-plugin-runner = { path = "../../../DISCOVERY.Engine/SRC/RUNNER" }
-apkaudio-contracts = { path = "../../../NODE.BareMetal/SRC/contracts/rust" }
+apk-plugin-runner = { git = "https://github.com/LikeDotAudio/APK.plugin.SDK", tag = "sdk-v0.1" }
+apkaudio-contracts = { git = "https://github.com/LikeDotAudio/APK.plugin.SDK", tag = "sdk-v0.1" }
 libc = "0.2"
 rumqttc = "0.24"
 serde_json = "1"
 
 # Names the manufacturer behind each entity's OUI. Never blocks the capture
 # loop: an unknown OUI resolves in the background and lands on a later refresh.
-apkaudio-maclookup = { path = "../../../LIBRARY/LIB.MAC_LOOKUP/SRC" }
+apkaudio-maclookup = { git = "https://github.com/LikeDotAudio/APK.plugin.protocol.MAC_LOOKUP", rev = "7ba39dd001fea80828ac310280fc3b4b5c180cb3" }
 
 [[bin]]
 name = "avdecc-probe"
