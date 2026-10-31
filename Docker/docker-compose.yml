@@ -28,6 +28,10 @@ services:
     # WHAT THIS IS, said by the container itself (PLAN-3409.01): DockTor reads
     # these with docker inspect, so its purpose and endpoint panes keep no list.
     labels:
+      # HOW THE DISCOVERY ENGINE RAISES IT (ROAD-3437 step 3A): its launch table
+      # is these two labels, equal to config.ini [avb] raise/serves (check.sh raise-labels).
+      audio.apk.raise: "always-on"
+      audio.apk.serves: "avb"
       audio.apk.purpose: "AVB / Milan AVDECC discovery"
       audio.apk.purpose.what: "apk-milan on host networking with NET_RAW only (no NET_ADMIN), reading AVDECC at Layer 2 over AF_PACKET and publishing under the bus token avb."
       audio.apk.purpose.why: "AVDECC is not IP, so no socket-level listener can hear it. One of only two containers holding a raw capability; without it Milan entities are invisible."
