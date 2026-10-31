@@ -41,6 +41,7 @@ web UI's Discovered view and its hunter under Protocols.
 * Commits here are pushed by `.apk.scripts/deploy_all.py` with every other submodule; no release tags.
 
 ## Delivered from the 2026-10-30 audit
+- **Release tag `milan-v0.1.0`** — pushed 2026-10-31 with the owner's go-ahead.
 
 The crate ships as `apk-milan` in the shared plugin image `apk-plugins:local` (DISCOVERY.Engine), container `Plugin-MILAN`.
 
