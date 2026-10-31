@@ -210,6 +210,11 @@ pub fn run_listen_agent(mqtt_host: &str, mqtt_port: u16) {
     // capture again each time: an interface that comes up later just starts
     // working. The process ending stays the runner's last will, not this.
     let (socket, interfaces) = loop {
+        // Each capture attempt is a pass of the agent: tick the runner's
+        // watchdog so a host that can never capture is idle, not stalled
+        // (RP-09). The sleep below is COUNTERS_INTERVAL (30 s), well inside
+        // the runner's stall window.
+        apk_plugin_runner::tick();
         let reason = match start_capture() {
             Ok((socket, interfaces)) if !interfaces.is_empty() => break (socket, interfaces),
             Ok(_) => "no capturable Ethernet interfaces".to_string(),
@@ -262,7 +267,12 @@ pub fn run_listen_agent(mqtt_host: &str, mqtt_port: u16) {
     counters.declare("entitiesSeen");
     let mut last_counters = Instant::now();
 
+    // THE RECEIVE LOOP TICKS THE RUNNER'S WATCHDOG (RP-09). `recv` returns
+    // `Ok(None)` on its read timeout, so a silent network still comes round
+    // here; a loop that stops coming round goes quiet past
+    // `APK_PLUGIN_STALL_SECS` and the runner exits rather than sit wedged.
     loop {
+        apk_plugin_runner::tick();
         match socket.recv(&mut buffer) {
             Ok(Some((len, if_index))) => {
                 counters.inc("framesSeen");
@@ -602,6 +612,17 @@ mod tests {
 
     /// One topic per entity, with nothing below it. A leaf under the device
     /// topic is the twenty-topic shape coming back.
+    /// The departure names the same device the arrival did: both resolve the
+    /// entity id through the contract's D2 rule (RP-12).
+    #[test]
+    fn a_departure_names_the_device_its_arrival_did() {
+        let entity_id = 0x000A_92FF_FE01_56A3_u64;
+        let arrival = apkaudio_contracts::device_publish::Sighting::new("avb", "00:0a:92:01:56:a3")
+            .serial(&adp::format_id(entity_id))
+            .device_id();
+        assert_eq!(departure_id(entity_id), arrival);
+    }
+
     #[test]
     fn an_entity_is_one_topic() {
         assert_eq!(
@@ -615,9 +636,16 @@ mod tests {
 ///
 /// By id, because an id is all a departure carries: `ENTITY_DEPARTING` has no
 /// capabilities, no model and no interface, so there is no sighting to rebuild
-/// — and none is needed. The D2 id of an entity is its serial, the entity id.
+/// — and none is needed. The D2 id of an entity is its serial, the entity id,
+/// and the contract derives it: the same `device_id_for` the arrival's
+/// `Sighting::serial` resolves through, so the two cannot drift (RP-12).
 fn presence_gone(entity_id: u64) {
-    apk_plugin_runner::presence::gone(&format!("avb:{}", adp::format_id(entity_id)));
+    apk_plugin_runner::presence::gone(&departure_id(entity_id));
+}
+
+/// The D2 device id a departure carries, by the contract's rule.
+fn departure_id(entity_id: u64) -> String {
+    apkaudio_contracts::identity::device_id_for("avb", Some(&adp::format_id(entity_id)), None, None, None)
 }
 
 /// This crate's own self test — what it can prove about itself with nothing
