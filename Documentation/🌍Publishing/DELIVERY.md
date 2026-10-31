@@ -52,3 +52,4 @@ The crate ships as `apk-milan` in the shared plugin image `apk-plugins:local` (D
 - **Shared plugin volumes** — the copied `apk-audio-logs` / `mac-lookup-cache` block became `include: ../../../DISCOVERY.Engine/Docker/plugin-volumes.yml`; `docker compose … config -q` passes.
 - **Sibling-path compose / engine-built image** — Kept by design: the house plugin pattern (reason in PRINCIPLES "Kept by design").
 - **Document shape versioning** — delivered with the golden vector (`schema_version`); publishing crate release tags is **Needs owner** (still in the audit).
+- **Shared crates by published tag** — `apkaudio-maclookup` repinned from `rev = "7ba39dd…"` to `tag = "maclookup-v0.2.0"` (published by W03); a standalone `git archive HEAD` build runs `cargo test` green against the GitHub tags, and the workspace `cargo test -p` still passes.

@@ -31,6 +31,5 @@ Score key: 3 meets the standard · 2 minor gaps · 1 significant gaps · 0 absen
 3. **Good — layer separation in the protocol.** `adp.rs` and `aecp.rs` are pure parsers with their own tests; `capture.rs` owns the AF_PACKET socket.
 4. **Open — no release tags.** The crate is `0.1.0` with no git tags. **Needs owner:** tag and push releases (agents may not publish tags).
 
-- **Needs owner — `maclookup-v0.2.0`.** `apkaudio-maclookup` stays on `rev = "7ba39dd…"` until the owner pushes LIB.MAC_LOOKUP and publishes that tag; then repin (W03 handoff). Workspace builds get the new `Mac` API through the engine `[patch]` today.
 
 Delivered items are recorded in [🌍Publishing/DELIVERY.md](../%F0%9F%8C%8DPublishing/DELIVERY.md#delivered-from-the-2026-10-30-audit).
