@@ -28,7 +28,7 @@
 use apkaudio_milan::{adp, aecp, capture, identify};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// How long to gather announcements before deciding what is on the network.
 const DISCOVER_SECS: u64 = 6;
@@ -46,25 +46,14 @@ fn main() {
         .find(|a| !a.starts_with('-') && a.parse::<u64>().is_err())
         .cloned();
 
-    let socket = match capture::RawSocket::open() {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("🛑 {}", capture::explain_error(&e));
-            std::process::exit(1);
-        }
-    };
-
-    let interfaces = match apkaudio_milan::start_capture() {
+    // The library's setup (the agent's too): one socket, joined on every
+    // Ethernet interface — not a second socket rejoined by hand.
+    let (socket, interfaces) = match apkaudio_milan::start_capture() {
         Ok((_, ifaces)) if ifaces.is_empty() => {
             eprintln!("🛑 no capturable Ethernet interfaces");
             std::process::exit(1);
         }
-        Ok((_, ifaces)) => {
-            for i in &ifaces {
-                let _ = socket.join_avdecc_group(i.index);
-            }
-            ifaces
-        }
+        Ok(joined) => joined,
         Err(e) => {
             eprintln!("🛑 {}", capture::explain_error(&e));
             std::process::exit(1);
@@ -80,20 +69,17 @@ fn main() {
         interfaces.iter().map(|i| (i.index, i.clone())).collect();
     let mut found: HashMap<u64, (adp::AdpEntity, capture::Interface)> = HashMap::new();
 
-    let deadline = Instant::now() + Duration::from_secs(DISCOVER_SECS);
-    let mut buffer = [0u8; 2048];
-    while Instant::now() < deadline {
-        if let Ok(Some((len, if_index))) = socket.recv(&mut buffer) {
-            if let Ok(entity) = adp::parse_frame(&buffer[..len]) {
-                if entity.message_type != adp::MessageType::EntityAvailable {
-                    continue;
-                }
-                if let Some(iface) = by_index.get(&if_index) {
-                    found.entry(entity.entity_id).or_insert((entity, iface.clone()));
-                }
+    // A capture error ends the window early; what was heard by then decides.
+    let _ = apkaudio_milan::listen_for(&socket, Duration::from_secs(DISCOVER_SECS), |frame, if_index| {
+        if let Ok(entity) = adp::parse_frame(frame) {
+            if entity.message_type != adp::MessageType::EntityAvailable {
+                return;
+            }
+            if let Some(iface) = by_index.get(&if_index) {
+                found.entry(entity.entity_id).or_insert((entity, iface.clone()));
             }
         }
-    }
+    });
 
     if found.is_empty() {
         eprintln!("\n❌ No AVDECC entities found. Run avdecc-probe for a fuller diagnosis.");

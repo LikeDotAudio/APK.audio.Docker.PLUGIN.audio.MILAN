@@ -16,8 +16,11 @@ That stage runs `setcap cap_net_raw+eip /usr/local/bin/apk-milan`. `avdecc-probe
 
 ## Tested
 
-By hand: `cd PODS/POD.THICK/DISCOVERY.Engine/SRC && cargo test -p apkaudio-milan` (27 tests,
-including `nothing_this_agent_publishes_is_kept`). At run time the runner answers
+By hand: `cd PODS/POD.THICK/DISCOVERY.Engine/SRC && cargo test -p apkaudio-milan` (29 tests,
+including `nothing_this_agent_publishes_is_kept` and the golden `the_device_document_is_golden`),
+or `cargo test` in `SRC/` (its `.cargo/config.toml` patches the local runner, contracts and MAC_LOOKUP).
+`COMPOSE_PROFILES=l2 docker compose -f PODS/POD.THICK/PLUGINS/PLUGIN.MILAN/Docker/docker-compose.yml config -q`
+checks the compose. On push, `.github/workflows/ci.yml` runs the SDK's `plugin-ci.yml@sdk-v0.5`. At run time the runner answers
 `outgoing/selftest_run` for module `avb`.
 
 ## Shipped
@@ -36,3 +39,16 @@ web UI's Discovered view and its hunter under Protocols.
 * No CI builds or tests this crate — the root `.github/workflows/ci.yml` only FTPS-deploys the site.
 * The image is built locally on each node; nothing publishes `apk-plugins` to a registry.
 * Commits here are pushed by `.apk.scripts/deploy_all.py` with every other submodule; no release tags.
+
+## Delivered from the 2026-10-30 audit
+
+The crate ships as `apk-milan` in the shared plugin image `apk-plugins:local` (DISCOVERY.Engine), container `Plugin-MILAN`.
+
+- **One bus-client constructor, no local say** — `run_listen_agent`'s hand-built `MqttOptions` + credentials + `broker_backoff::drain` became `apk_plugin_runner::session::Session::new("avb", "listen").capacity(32).spawn_drained()`; the local `say` / `publications_of` / `report` / `restate_state` are deleted in favour of `apk_plugin_runner::unkept::{say, report, publications_of, restate}`; `device_topic` uses the contract's `topics::protocols`. The unkept source test now asserts no direct publish call at all. `cargo test` (29 passed). Standalone builds need the next SDK tag (runner `session`/`unkept`); the monorepo gets them through the engine `[patch]`.
+- **CI pinned to the SDK tag** — `.github/workflows/ci.yml` → `plugin-ci.yml@sdk-v0.5`, the tag the Cargo deps use. Standalone CI of the compose needs the next SDK tag (it carries `plugin-volumes.yml`).
+- **Golden `avb/Device` document** — `SRC/vectors/device_document.json` (one ENTITY_AVAILABLE frame in hex, its topic, the full document, `schema_version` 1), pinned by `the_device_document_is_golden`; consumers (NMOS bridge, NetBox sync) can check their reading against the file. Passed.
+- **Probe / identify setup in the library** — `join_capture(only)` (open + enumerate + join, with the refused interfaces returned) and `listen_for(socket, window, f)` in `src/lib.rs`; `start_capture` is built on `join_capture`; `avdecc-probe` and `avdecc-identify` use them (identify no longer opens a second socket and rejoins by hand). Both bins build.
+- **MAC spelling from LIB.MAC_LOOKUP** (handoff from W03-libs, LIB.MAC_LOOKUP IMPROVEMENTS #4) — `adp::format_mac` and the sighting's MAC are `apkaudio_maclookup::Mac::from_octets(..).to_string()`; `parses_an_entity_available_announcement` still sees `00:1B:92:0A:1B:2C`. Standalone needs the repin after `maclookup-v0.2.0` (handoff line 94).
+- **Shared plugin volumes** — the copied `apk-audio-logs` / `mac-lookup-cache` block became `include: ../../../DISCOVERY.Engine/Docker/plugin-volumes.yml`; `docker compose … config -q` passes.
+- **Sibling-path compose / engine-built image** — Kept by design: the house plugin pattern (reason in PRINCIPLES "Kept by design").
+- **Document shape versioning** — delivered with the golden vector (`schema_version`); publishing crate release tags is **Needs owner** (still in the audit).

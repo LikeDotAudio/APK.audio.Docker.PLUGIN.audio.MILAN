@@ -79,8 +79,10 @@ rides inside the document. Presence itself (`Discovery/avb/{id}`) and the
 `config.ini` publication belong to `apk-plugin-runner` and are shared with every
 plugin.
 
-`nothing_this_agent_publishes_is_kept` enforces this at the source — one publish
-call in the crate, and it is `say`.
+`nothing_this_agent_publishes_is_kept` enforces this at the source — no direct
+publish call in the crate; every one is the runner's `unkept::say`. The document's
+shape is golden: `SRC/vectors/device_document.json` (frame, topic, every key),
+pinned by `the_device_document_is_golden`.
 
 ## CLI tools (in the image, without the file capability — run them with `sudo` on a host)
 
@@ -132,7 +134,7 @@ What this code actually does, and where it does it.
 * **One entity, one message.** A whole document per entity, compared without the
   heartbeat counter so a steady device writes nothing — `src/lib.rs`.
 * **Discovery is not kept; stopping is the retraction.** QoS 0, no retain, a
-  30 s restate, one `say` — `src/lib.rs`, enforced by a test.
+  30 s restate, the runner's `unkept::say` — `src/lib.rs`, enforced by a test.
 * **Say whether you can see the network.** The agent states `listening` or
   `unavailable` with a reason instead of letting a config's presence imply
   health — `publications_of`, `src/lib.rs`.

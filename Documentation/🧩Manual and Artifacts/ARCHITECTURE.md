@@ -7,7 +7,7 @@ How to run it, and how an AVDECC frame becomes a document on the bus.
 ## Use
 
 ```sh
-cd PODS/POD.THICK/DISCOVERY.Engine/SRC && cargo test -p apkaudio-milan   # 27 tests
+cd PODS/POD.THICK/DISCOVERY.Engine/SRC && cargo test -p apkaudio-milan   # 29 tests, incl. the golden avb/Device document
 COMPOSE_PROFILES=l2 docker compose -f PODS/POD.THICK/PLUGINS/PLUGIN.MILAN/Docker/docker-compose.yml up -d --build
 mosquitto_sub -t 'APK.audio/System/Protocols/avb/#' -v
 ```
@@ -28,7 +28,12 @@ the last will, telemetry, self-test and the presence tracker; this crate owns on
 
 ## Data flow — `run_listen_agent` (`SRC/src/lib.rs`)
 
-1. **Capture.** `start_capture` opens an `AF_PACKET` socket (`capture.rs`) and joins
+0. **Session.** `apk_plugin_runner::session::Session::new("avb", "listen")…spawn_drained()` — the
+   runner's one MQTT client constructor (unique client id, credentials, backoff drain). Every publish
+   is `apk_plugin_runner::unkept::say`; the agent state goes through `unkept::report` /
+   `publications_of` / `restate`.
+1. **Capture.** `start_capture` (over `join_capture`, the setup the two CLI tools share, with
+   `listen_for` their "listen N seconds" loop) opens an `AF_PACKET` socket (`capture.rs`) and joins
    `91:E0:F0:01:00:00` on every Ethernet interface, carrier or not. If that fails or finds no
    interface, the agent publishes `Agent/state = unavailable` with the reason, sleeps 30 s, and tries
    again — it never returns from here.

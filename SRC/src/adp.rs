@@ -232,12 +232,10 @@ pub fn format_id(id: u64) -> String {
     )
 }
 
-/// Format a MAC address.
+/// Format a MAC address — `AA:BB:CC:DD:EE:FF`, the one spelling
+/// `apkaudio_maclookup::Mac` owns for every plugin (no private copy here).
 pub fn format_mac(mac: &[u8; MAC_ADDRESS_OCTETS]) -> String {
-    format!(
-        "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
-        mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
-    )
+    apkaudio_maclookup::Mac::from_octets(*mac).to_string()
 }
 
 /// The OUI (first three octets) of a MAC, as hex.

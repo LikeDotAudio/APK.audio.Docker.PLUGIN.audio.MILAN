@@ -73,7 +73,9 @@ use apkaudio_contracts::agent_state::AgentReport;
 use apkaudio_contracts::device_publish::Sighting;
 use apkaudio_contracts::device_record::DeviceRecordStatus;
 use apkaudio_contracts::presence;
-use apkaudio_contracts::topics::{sanitize_segment, TopicError};
+use apkaudio_contracts::topics::sanitize_segment;
+use apk_plugin_runner::session::Session;
+use apk_plugin_runner::unkept::{publications_of, report, restate, say};
 
 
 /// A currently-known entity and when its announcement expires.
@@ -118,25 +120,24 @@ const RESTART_FALL: u32 = 16;
 /// to tell a missing sample from an idle agent.
 const COUNTERS_INTERVAL: Duration = Duration::from_secs(30);
 
-/// Every publish this agent makes: at most once, never retained, never stored.
-///
-/// The one combination MQTT offers that the broker neither stores on the topic,
-/// nor queues for an absent subscriber, nor writes to its persistence file. An
-/// AVDECC entity is on the network or it is not; a retained copy of its
-/// attributes goes on asserting a device that has been unracked, and the agent
-/// that would correct it need not be running.
-fn say(mqtt_client: &rumqttc::Client, topic: impl Into<String>, payload: impl Into<Vec<u8>>) {
-    let _ = mqtt_client.publish(topic.into(), rumqttc::QoS::AtMostOnce, false, payload.into());
-}
+// EVERY PUBLISH IS UNKEPT: `apk_plugin_runner::unkept::say` is QoS 0, retain
+// clear — the one combination MQTT offers that the broker neither stores on the
+// topic, nor queues for an absent subscriber, nor writes to its persistence
+// file. An AVDECC entity is on the network or it is not; a retained copy of its
+// attributes goes on asserting a device that has been unracked, and the agent
+// that would correct it need not be running. The helper (and its `restate`,
+// `report`, `publications_of`) is the runner's, shared with every plugin.
 
-/// The one topic an entity is said on. No leaf below it: the payload is the
-/// entity.
+/// The one topic an entity is said on — the contract's `protocols` builder.
+/// No leaf below it: the payload is the entity. The segment is
+/// `sanitize_segment` output, so the contract's refusal is unreachable.
 fn device_topic(entity_segment: &str) -> String {
-    format!("APK.audio/System/Protocols/avb/Device/{entity_segment}")
+    apkaudio_contracts::topics::protocols("avb", &["Device", entity_segment])
+        .expect("sanitized segments are always topic segments")
 }
 
 /// Say every known entity again, from documents already in hand.
-fn restate(mqtt_client: &rumqttc::Client, known: &HashMap<u64, Known>) {
+fn restate_known(mqtt_client: &rumqttc::Client, known: &HashMap<u64, Known>) {
     for entry in known.values() {
         say(mqtt_client, device_topic(&entry.entity_segment), entry.document.clone());
     }
@@ -144,25 +145,65 @@ fn restate(mqtt_client: &rumqttc::Client, known: &HashMap<u64, Known>) {
 const COUNTERS_INTERVAL_MS: u64 = COUNTERS_INTERVAL.as_millis() as u64;
 
 
-/// Open a capture socket, join the AVDECC group on every usable interface, and
-/// return the socket plus the interfaces actually listening.
+/// A capture socket and the interfaces it joined the AVDECC group on — the
+/// setup the agent, `avdecc-probe` and `avdecc-identify` all begin with.
+pub struct Joined {
+    pub socket: capture::RawSocket,
+    /// Interfaces now listening for `91:E0:F0:01:00:00`.
+    pub listening: Vec<capture::Interface>,
+    /// Interfaces whose join failed, with why — a tool reports them, the agent logs them.
+    pub refused: Vec<(capture::Interface, std::io::Error)>,
+}
+
+/// Open a capture socket and join the AVDECC group on every Ethernet interface,
+/// or only on `only` when a name is given (an interface argument to a tool).
 ///
 /// Interfaces without a carrier are joined anyway: a cable plugged in a minute
 /// from now should just start working, and the join costs nothing meanwhile.
-pub fn start_capture() -> std::io::Result<(capture::RawSocket, Vec<capture::Interface>)> {
+pub fn join_capture(only: Option<&str>) -> std::io::Result<Joined> {
     let socket = capture::RawSocket::open()?;
-    let interfaces = capture::list_interfaces()?;
     let mut listening = Vec::new();
-    for iface in interfaces {
+    let mut refused = Vec::new();
+    for iface in capture::list_interfaces()? {
+        if only.is_some_and(|want| iface.name != want) {
+            continue;
+        }
         match socket.join_avdecc_group(iface.index) {
             Ok(()) => listening.push(iface),
-            Err(e) => eprintln!(
-                "   ⚠️  [AVB] cannot join AVDECC group on {}: {e}",
-                iface.name
-            ),
+            Err(e) => refused.push((iface, e)),
         }
     }
-    Ok((socket, listening))
+    Ok(Joined { socket, listening, refused })
+}
+
+/// Open a capture socket, join the AVDECC group on every usable interface, and
+/// return the socket plus the interfaces actually listening.
+pub fn start_capture() -> std::io::Result<(capture::RawSocket, Vec<capture::Interface>)> {
+    let joined = join_capture(None)?;
+    for (iface, e) in &joined.refused {
+        eprintln!("   ⚠️  [AVB] cannot join AVDECC group on {}: {e}", iface.name);
+    }
+    Ok((joined.socket, joined.listening))
+}
+
+/// Read frames for `window`, handing each one (bytes, interface index) to
+/// `frame`. Returns how many frames arrived, or the capture error that ended
+/// the window early. The tools' "listen for N seconds, then decide" loop.
+pub fn listen_for(
+    socket: &capture::RawSocket,
+    window: Duration,
+    mut frame: impl FnMut(&[u8], u32),
+) -> std::io::Result<usize> {
+    let deadline = Instant::now() + window;
+    let mut buffer = [0u8; 2048];
+    let mut frames = 0usize;
+    while Instant::now() < deadline {
+        if let Some((len, if_index)) = socket.recv(&mut buffer)? {
+            frames += 1;
+            frame(&buffer[..len], if_index);
+        }
+    }
+    Ok(frames)
 }
 
 /// Send an `ENTITY_DISCOVER` on each interface so entities answer immediately.
@@ -186,20 +227,9 @@ pub fn send_discover(
 
 /// Blocking listen loop — run on a dedicated thread.
 pub fn run_listen_agent(mqtt_host: &str, mqtt_port: u16) {
-    let mut options = rumqttc::MqttOptions::new("apkaudio-avb", mqtt_host, mqtt_port);
-    options.set_keep_alive(Duration::from_secs(30));
-    if let Some((username, password)) = apkaudio_contracts::broker_auth::credentials() {
-        options.set_credentials(username, password);
-    }
-    let (mqtt_client, mut connection) = rumqttc::Client::new(options, 32);
-    std::thread::spawn(move || {
-        apkaudio_contracts::broker_backoff::drain(
-            "avb",
-            connection.iter(),
-            |e| matches!(e, rumqttc::ConnectionError::ConnectionRefused(_)),
-            |_| {},
-        );
-    });
+    // The runner's one session constructor: unique client id per node and
+    // process, broker credentials, backoff-paced drain on its own thread.
+    let mqtt_client = Session::new("avb", "listen").to(mqtt_host, mqtt_port).capacity(32).spawn_drained();
 
     // A host that cannot capture is a standing condition, not a crash: no
     // CAP_NET_RAW, or no Ethernet interface yet. Returning here would hand the
@@ -221,7 +251,7 @@ pub fn run_listen_agent(mqtt_host: &str, mqtt_port: u16) {
             Err(e) => capture::explain_error(&e),
         };
         eprintln!("🛑 [AVB] cannot listen: {reason} — saying so, retrying in {}s", COUNTERS_INTERVAL.as_secs());
-        report(&mqtt_client, AgentReport::unavailable("avb", &reason));
+        report(&mqtt_client, "AVB", AgentReport::unavailable("avb", &reason));
         std::thread::sleep(COUNTERS_INTERVAL);
     };
 
@@ -233,9 +263,10 @@ pub fn run_listen_agent(mqtt_host: &str, mqtt_port: u16) {
     // restate interval at a time and has to be said again for as long as it
     // holds.
     let state_publications = publications_of(
+        "AVB",
         AgentReport::listening("avb", &names.join(", ")).map(|a| a.on(&names)),
     );
-    restate_state(&mqtt_client, &state_publications);
+    restate(&mqtt_client, &state_publications);
     let sent = send_discover(&socket, &interfaces);
     if !sent.is_empty() {
         println!("   📣 [AVB] ENTITY_DISCOVER sent on {sent:?}");
@@ -299,8 +330,8 @@ pub fn run_listen_agent(mqtt_host: &str, mqtt_port: u16) {
             // `valid_time` schedule rather than ours, and a subscriber that
             // connects between them must not meet an empty tree in front of a
             // live network.
-            restate(&mqtt_client, &known);
-            restate_state(&mqtt_client, &state_publications);
+            restate_known(&mqtt_client, &known);
+            restate(&mqtt_client, &state_publications);
         }
     }
 }
@@ -332,49 +363,13 @@ fn unix_ms_now() -> i64 {
         .unwrap_or(0)
 }
 
-/// Report whether this agent is actually able to see the network.
-///
-/// The orchestrator's config publisher marks a protocol `online` from the
-/// presence of its `config.ini`, which for every IP-based agent is a fair
-/// proxy. It is not one here: AVB capture can fail for a reason that has
-/// nothing to do with the code — a missing capability — and an agent that
-/// silently published nothing while the bus said `online` would be claiming
-/// health it does not have. So the agent states its own case.
-/// The topics, the words and the retain flag belong to `agent_state` now —
-/// this crate and `apkaudio-ptp` each carried a private copy of them, which is
-/// a convention rather than a contract.
-/// The retain flag is NOT honoured here. `agent_state` says to retain, which
-/// is right for an agent that announces its state once at startup and wrong for
-/// this one: unkept, a single startup publish would be heard by whoever was
-/// subscribed in that instant and by nobody else ever. The entries are returned
-/// rather than sent, and the caller restates them on the same timer as
-/// everything else.
-fn publications_of(account: Result<AgentReport, TopicError>) -> Vec<(String, Vec<u8>)> {
-    match account.and_then(|a| a.publications()) {
-        Ok(entries) => entries
-            .into_iter()
-            .map(|(topic, payload, _retain)| (topic, payload))
-            .collect(),
-        // `avb` is a literal this crate owns, so a failure here is a bug in
-        // this file rather than a bus condition.
-        Err(e) => {
-            eprintln!("⚠️  [AVB] agent state not published: {e}");
-            Vec::new()
-        }
-    }
-}
-
-fn report(mqtt_client: &rumqttc::Client, account: Result<AgentReport, TopicError>) {
-    restate_state(mqtt_client, &publications_of(account));
-}
-
-/// Say the agent's state again — an unkept statement has a shelf life of one
-/// restate interval.
-fn restate_state(mqtt_client: &rumqttc::Client, entries: &[(String, Vec<u8>)]) {
-    for (topic, payload) in entries {
-        say(mqtt_client, topic.clone(), payload.clone());
-    }
-}
+// WHETHER THIS AGENT CAN SEE THE NETWORK is said by the agent itself
+// (`AgentReport::listening` / `unavailable`, through the runner's `report` /
+// `publications_of`): AVB capture can fail for a reason that has nothing to do
+// with the code — a missing capability — and an agent that silently published
+// nothing while the bus said `online` would be claiming health it does not
+// have. `agent_state` says to retain; this agent does NOT: unkept, the entries
+// are restated on the counters timer like everything else.
 
 /// Publish or clear one entity based on its announcement.
 fn handle_entity(
@@ -415,7 +410,7 @@ fn handle_entity(
     let previous = known.get(&entity.entity_id);
     let online_since = previous.map(|k| k.online_since).unwrap_or(now_secs);
 
-    let mac = adp::format_mac(&entity.source_mac);
+    let mac = apkaudio_maclookup::Mac::from_octets(entity.source_mac).to_string();
     // Non-blocking: a manufacturer not seen before is unknown on this
     // announcement and named on the next one. ADP re-announces on its own
     // valid_time, so the name lands without anything having to poll.
@@ -584,12 +579,10 @@ mod tests {
         let call = format!(".{}(", "publish");
         assert_eq!(
             source.matches(&call).count(),
-            1,
-            "every publish must go through say(); found a direct client call"
+            0,
+            "every publish must go through the runner's unkept::say; found a direct client call"
         );
-
-        let unkept = format!("QoS::At{}Once, false", "Most");
-        assert!(source.contains(&unkept), "say() must publish QoS 0, not retained");
+        assert!(source.contains("unkept::{publications_of, report, restate, say}"), "say comes from apk_plugin_runner::unkept");
 
         for kept in [format!("At{}Once", "Least"), format!("Exactly{}", "Once")] {
             assert!(
@@ -621,6 +614,38 @@ mod tests {
             .serial(&adp::format_id(entity_id))
             .device_id();
         assert_eq!(departure_id(entity_id), arrival);
+    }
+
+    /// THE `avb/Device/<entity>` DOCUMENT, GOLDEN (audit 2026-10-30,
+    /// IMPROVEMENTS #3). `SRC/vectors/device_document.json` holds one real-shape
+    /// ENTITY_AVAILABLE frame (hex), the topic it is said on and the exact
+    /// document — every key consumers (NMOS bridge, NetBox sync, panels) read.
+    /// A renamed or dropped field fails here, and the file is what a consumer
+    /// checks its own reading against. `schema_version` moves with any change.
+    /// Regenerate on purpose: `APK_MILAN_REGEN_VECTORS=1 cargo test -p apkaudio-milan golden`.
+    #[test]
+    fn the_device_document_is_golden() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/vectors/device_document.json");
+        let hex = "91e0f0010000001b920a1b2c22f07a00f838001b920a1b2c0001001b9200000000aa000085080008802000048020000000000000002a001b92fffe0000010000000100020003000000000000000000000000".to_string();
+        let frame: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+        let entity = adp::parse_frame(&frame).expect("the golden frame is ADP");
+        let segment = sanitize_segment(&adp::format_id(entity.entity_id));
+        let document = entity_document(&entity, "eth0", "Example Vendor", 1_761_800_000, Some("APK.audio/Discovery/avb/x".into()));
+        let doc = serde_json::json!({
+            "contract": "apkaudio-milan avb/Device document",
+            "schema_version": 1,
+            "retain": false,
+            "frame_hex": hex,
+            "topic": device_topic(&segment),
+            "document": document,
+        });
+        let text = serde_json::to_string_pretty(&doc).unwrap() + "\n";
+        if std::env::var_os("APK_MILAN_REGEN_VECTORS").is_some() {
+            std::fs::create_dir_all(concat!(env!("CARGO_MANIFEST_DIR"), "/vectors")).unwrap();
+            std::fs::write(path, &text).unwrap();
+        }
+        let kept = std::fs::read_to_string(path).expect("SRC/vectors/device_document.json is committed");
+        assert_eq!(kept, text, "the avb/Device document changed: bump schema_version, then regenerate");
     }
 
     #[test]

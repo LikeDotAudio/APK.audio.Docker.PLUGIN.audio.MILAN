@@ -22,7 +22,7 @@
 
 use apkaudio_milan::{adp, capture};
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const LISTEN_SECS: u64 = 30;
 
@@ -33,49 +33,33 @@ fn main() {
     println!("║  AVDECC probe — looking for AVB / Milan entities (IEEE 1722.1)║");
     println!("╚══════════════════════════════════════════════════════════════╝");
 
-    let socket = match capture::RawSocket::open() {
-        Ok(s) => s,
+    // The library's setup (the agent's too): open, enumerate, join.
+    let joined = match apkaudio_milan::join_capture(only_iface.as_deref()) {
+        Ok(j) => j,
         Err(e) => {
             eprintln!("\n🛑 {}\n", capture::explain_error(&e));
             std::process::exit(1);
         }
     };
-
-    let all = match capture::list_interfaces() {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("🛑 cannot enumerate interfaces: {e}");
-            std::process::exit(1);
-        }
-    };
-
-    let selected: Vec<capture::Interface> = all
-        .into_iter()
-        .filter(|i| only_iface.as_ref().is_none_or(|want| &i.name == want))
-        .collect();
-
-    if selected.is_empty() {
+    if joined.listening.is_empty() && joined.refused.is_empty() {
         eprintln!("🛑 no matching Ethernet interface");
         std::process::exit(1);
     }
 
     println!("\nInterfaces:");
-    let mut listening = Vec::new();
-    for iface in selected {
+    for iface in &joined.listening {
         let carrier = if iface.is_up { "up" } else { "NO CARRIER" };
-        match socket.join_avdecc_group(iface.index) {
-            Ok(()) => {
-                println!(
-                    "  ✔ {:<12} {} [{}] — joined 91:E0:F0:01:00:00",
-                    iface.name,
-                    adp::format_mac(&iface.mac),
-                    carrier
-                );
-                listening.push(iface);
-            }
-            Err(e) => println!("  ✘ {:<12} join failed: {e}", iface.name),
-        }
+        println!(
+            "  ✔ {:<12} {} [{}] — joined 91:E0:F0:01:00:00",
+            iface.name,
+            adp::format_mac(&iface.mac),
+            carrier
+        );
     }
+    for (iface, e) in &joined.refused {
+        println!("  ✘ {:<12} join failed: {e}", iface.name);
+    }
+    let (socket, listening) = (joined.socket, joined.listening);
     if listening.is_empty() {
         eprintln!("\n🛑 joined no interfaces — nothing to listen on");
         std::process::exit(1);
@@ -93,38 +77,31 @@ fn main() {
     let mut entities: HashMap<u64, (adp::AdpEntity, String)> = HashMap::new();
     // Non-ADP AVTP subtypes seen. Evidence of AVB life even without ADP.
     let mut other_subtypes: HashMap<u8, usize> = HashMap::new();
-    let mut frames = 0usize;
-
-    let deadline = Instant::now() + Duration::from_secs(LISTEN_SECS);
-    let mut buffer = [0u8; 2048];
-    while Instant::now() < deadline {
-        match socket.recv(&mut buffer) {
-            Ok(Some((len, if_index))) => {
-                frames += 1;
-                let iface = by_index.get(&if_index).cloned().unwrap_or_else(|| "?".into());
-                match adp::parse_frame(&buffer[..len]) {
-                    Ok(entity) => {
-                        if entity.message_type == adp::MessageType::EntityDiscover {
-                            continue; // Another controller, not a device.
-                        }
-                        if !entities.contains_key(&entity.entity_id) {
-                            println!("  🎛️  found {}", entity.summary());
-                        }
-                        entities.insert(entity.entity_id, (entity, iface));
-                    }
-                    Err(adp::AdpError::NotAdp(subtype)) => {
-                        *other_subtypes.entry(subtype).or_default() += 1;
-                    }
-                    Err(_) => {}
+    let heard = apkaudio_milan::listen_for(&socket, Duration::from_secs(LISTEN_SECS), |frame, if_index| {
+        let iface = by_index.get(&if_index).cloned().unwrap_or_else(|| "?".into());
+        match adp::parse_frame(frame) {
+            Ok(entity) => {
+                if entity.message_type == adp::MessageType::EntityDiscover {
+                    return; // Another controller, not a device.
                 }
+                if !entities.contains_key(&entity.entity_id) {
+                    println!("  🎛️  found {}", entity.summary());
+                }
+                entities.insert(entity.entity_id, (entity, iface));
             }
-            Ok(None) => {}
-            Err(e) => {
-                eprintln!("🛑 capture failed: {}", capture::explain_error(&e));
-                break;
+            Err(adp::AdpError::NotAdp(subtype)) => {
+                *other_subtypes.entry(subtype).or_default() += 1;
             }
+            Err(_) => {}
         }
-    }
+    });
+    let frames = match heard {
+        Ok(n) => n,
+        Err(e) => {
+            eprintln!("🛑 capture failed: {}", capture::explain_error(&e));
+            0
+        }
+    };
 
     report(&entities, &other_subtypes, frames, LISTEN_SECS);
 }
