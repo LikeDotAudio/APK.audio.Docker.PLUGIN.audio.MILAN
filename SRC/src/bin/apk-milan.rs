@@ -6,5 +6,9 @@
 //! name every `AgentReport` in lib.rs files itself under, so it is the name the bus already knows.
 //! One of the two binaries in the plugin image that carries file capabilities (NET_RAW for
 //! AF_PACKET capture) — see Dockerfile.plugins.
+//!
+//! `manifest = "agent.toml"` (ROAD-3478): the manifest is compiled in, and the
+//! runner serves `GET /status` / `GET /telemetry` on 127.0.0.1:8194 — `running`
+//! until the first AVDECC frame, `serving` after.
 
-apk_plugin_runner::main!(token = "avb", lib = apkaudio_milan, run = [run_listen_agent]);
+apk_plugin_runner::main!(token = "avb", lib = apkaudio_milan, run = [run_listen_agent], manifest = "agent.toml");

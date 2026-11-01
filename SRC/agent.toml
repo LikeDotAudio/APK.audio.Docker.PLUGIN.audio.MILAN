@@ -1,0 +1,31 @@
+# Part of the APK.audio project — http://APK.audio — made by Anthony Kuzub
+# MIT Licence. Free, for everyone, for ever. Full text in LICENSE at the root.
+#
+# WHAT THIS AGENT IS, compiled into apk-milan by `manifest = "agent.toml"` in
+# src/bin/apk-milan.rs (apkaudio_contracts::embedded_manifest!, ROAD-3478). Not
+# read at run time: the image carries the binary, not this file. The name is
+# `avb`, the runner token and config.ini section, not `milan`.
+
+[agent]
+name = "avb"
+kind = "protocol"
+title = "AVB / Milan AVDECC listener"
+status = "discovery-only"
+summary = "Captures AVDECC (IEEE 1722.1) frames on every interface with AF_PACKET, asks entities to announce with ENTITY_DISCOVER and publishes each entity ADP advertises."
+
+[telemetry]
+# GET /status and GET /telemetry on 127.0.0.1:8194 (host networking, so this
+# is the node's loopback and NODE.BareMetal's supervisor reads it). A PACKET is
+# one AVDECC frame taken off the raw socket (lib.rs run_listen_agent, the
+# `Ok(Some(..))` arm — the same fact the `framesSeen` counter counts),
+# parseable or not. `running` until the first, `serving` after; `failed` when
+# the capture fails and the agent returns. APK_TELEMETRY_PORT moves it; 0 turns
+# it off.
+port = 8194
+
+[config]
+# Every key of config.ini's [avb] that code reads — all three by
+# apk-plugin-runner (raise: module_raise; presence_*: presence::settings_from_config).
+# NOT listed, because nothing reads it: `enabled`. The manifest test asserts
+# unread_config_keys == Some(1).
+reads = ["raise", "presence_protocols", "presence_inactive_after_s"]

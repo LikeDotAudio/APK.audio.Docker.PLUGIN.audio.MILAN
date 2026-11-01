@@ -306,6 +306,10 @@ pub fn run_listen_agent(mqtt_host: &str, mqtt_port: u16) {
         apk_plugin_runner::tick();
         match socket.recv(&mut buffer) {
             Ok(Some((len, if_index))) => {
+                // TRAFFIC, counted for the loopback telemetry (ROAD-3478):
+                // one AVDECC frame (EtherType 0x22F0) off the raw socket,
+                // parseable or not — the same fact `framesSeen` counts.
+                apk_plugin_runner::loopback::packet_received();
                 counters.inc("framesSeen");
                 let iface = by_index.get(&if_index).map(String::as_str).unwrap_or("?");
                 if let Ok(entity) = adp::parse_frame(&buffer[..len]) {
@@ -316,6 +320,7 @@ pub fn run_listen_agent(mqtt_host: &str, mqtt_port: u16) {
             Ok(None) => {} // Read timeout: fall through to the expiry sweep.
             Err(e) => {
                 eprintln!("🛑 [AVB] capture failed: {}", capture::explain_error(&e));
+                apk_plugin_runner::loopback::fatal(format!("capture failed: {}", capture::explain_error(&e)));
                 return;
             }
         }
@@ -560,6 +565,19 @@ fn expire(known: &mut HashMap<u64, Known>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The manifest the binary compiles in parses, declares the loopback port
+    /// and lists every key of config.ini's [avb] that code reads (ROAD-3478).
+    /// One is read by nothing and honestly counted: `enabled`.
+    #[test]
+    fn the_compiled_in_manifest_parses_and_reads_every_config_key() {
+        let manifest = apkaudio_contracts::embedded_manifest!().expect("agent.toml parses");
+        assert_eq!(manifest.name, "avb");
+        assert_eq!(manifest.telemetry_port, 8194);
+        let config = apk_plugin_runner::ini_to_json(include_str!("../config.ini"));
+        let keys: Vec<&str> = config["avb"].as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(manifest.unread_config_keys(keys), Some(1), "[avb] keys nothing reads: enabled — and no others");
+    }
 
     /// The unkept policy, enforced rather than merely documented.
     ///
