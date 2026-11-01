@@ -568,7 +568,7 @@ mod tests {
 
     /// The manifest the binary compiles in parses, declares the loopback port
     /// and lists every key of config.ini's [avb] that code reads (ROAD-3478).
-    /// One is read by nothing and honestly counted: `enabled`.
+    /// `enabled` is read by apk-plugin-runner (module_enabled), so none is unread.
     #[test]
     fn the_compiled_in_manifest_parses_and_reads_every_config_key() {
         let manifest = apkaudio_contracts::embedded_manifest!().expect("agent.toml parses");
@@ -576,7 +576,7 @@ mod tests {
         assert_eq!(manifest.telemetry_port, 8194);
         let config = apk_plugin_runner::ini_to_json(include_str!("../config.ini"));
         let keys: Vec<&str> = config["avb"].as_object().unwrap().keys().map(String::as_str).collect();
-        assert_eq!(manifest.unread_config_keys(keys), Some(1), "[avb] keys nothing reads: enabled — and no others");
+        assert_eq!(manifest.unread_config_keys(keys), Some(0), "every [avb] key is read — `enabled` by the runner (module_enabled)");
     }
 
     /// The unkept policy, enforced rather than merely documented.
