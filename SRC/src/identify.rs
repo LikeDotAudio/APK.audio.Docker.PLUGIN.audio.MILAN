@@ -81,7 +81,7 @@ fn command_and_wait(
     let mut buffer = [0u8; 2048];
     for attempt in 1..=ATTEMPTS {
         if let Err(e) = socket.send_on(iface.index, &frame) {
-            eprintln!("   ⚠️  [AVB] identify send failed on {}: {e}", iface.name);
+            apk_plugin_runner::elog!(warn, "   ⚠️  [AVB] identify send failed on {}: {e}", iface.name);
             return None;
         }
 

@@ -181,7 +181,7 @@ pub fn join_capture(only: Option<&str>) -> std::io::Result<Joined> {
 pub fn start_capture() -> std::io::Result<(capture::RawSocket, Vec<capture::Interface>)> {
     let joined = join_capture(None)?;
     for (iface, e) in &joined.refused {
-        eprintln!("   ⚠️  [AVB] cannot join AVDECC group on {}: {e}", iface.name);
+        apk_plugin_runner::elog!(warn, "   ⚠️  [AVB] cannot join AVDECC group on {}: {e}", iface.name);
     }
     Ok((joined.socket, joined.listening))
 }
@@ -219,7 +219,7 @@ pub fn send_discover(
         let frame = adp::build_discover_frame(iface.mac);
         match socket.send_on(iface.index, &frame) {
             Ok(()) => sent.push(iface.name.clone()),
-            Err(e) => eprintln!("   ⚠️  [AVB] discover on {} failed: {e}", iface.name),
+            Err(e) => apk_plugin_runner::elog!(warn, "   ⚠️  [AVB] discover on {} failed: {e}", iface.name),
         }
     }
     sent
@@ -250,7 +250,7 @@ pub fn run_listen_agent(mqtt_host: &str, mqtt_port: u16) {
             Ok(_) => "no capturable Ethernet interfaces".to_string(),
             Err(e) => capture::explain_error(&e),
         };
-        eprintln!("🛑 [AVB] cannot listen: {reason} — saying so, retrying in {}s", COUNTERS_INTERVAL.as_secs());
+        apk_plugin_runner::elog!(error, "🛑 [AVB] cannot listen: {reason} — saying so, retrying in {}s", COUNTERS_INTERVAL.as_secs());
         report(&mqtt_client, "AVB", AgentReport::unavailable("avb", &reason));
         std::thread::sleep(COUNTERS_INTERVAL);
     };
@@ -319,7 +319,7 @@ pub fn run_listen_agent(mqtt_host: &str, mqtt_port: u16) {
             }
             Ok(None) => {} // Read timeout: fall through to the expiry sweep.
             Err(e) => {
-                eprintln!("🛑 [AVB] capture failed: {}", capture::explain_error(&e));
+                apk_plugin_runner::elog!(error, "🛑 [AVB] capture failed: {}", capture::explain_error(&e));
                 apk_plugin_runner::loopback::fatal(format!("capture failed: {}", capture::explain_error(&e)));
                 return;
             }
@@ -354,7 +354,7 @@ fn report_counters(mqtt_client: &rumqttc::Client, counters: &Sampler) {
         Ok((topic, payload, _retain)) => say(mqtt_client, topic, payload),
         // A malformed sample is a bug in this agent, not a reason to stop
         // capturing: say so and keep listening.
-        Err(e) => eprintln!("⚠️  [AVB] counters not published: {e}"),
+        Err(e) => apk_plugin_runner::elog!(warn, "⚠️  [AVB] counters not published: {e}"),
     }
 }
 
