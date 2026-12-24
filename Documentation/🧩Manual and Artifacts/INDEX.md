@@ -8,5 +8,6 @@ How to use it and how it is built.
 | Page | What |
 |---|---|
 | [ARCHITECTURE.md](ARCHITECTURE.md) | PLUGIN.MILAN architecture |
+| [INTERFACES.md](INTERFACES.md) | APK.audio.Docker.PLUGIN.audio.MILAN — interfaces and deployment |
 | [SMOKE.md](SMOKE.md) | Smoke test — PLUGIN.MILAN |
 <!-- /wiki:index -->
