@@ -10,7 +10,7 @@ Every contract that this code keeps. Paths are under `SRC/`.
 |---|---|---|---|
 | `APK.audio/System/Protocols/avb/Device/{entity_id}` | no, restated every 30 s | one JSON document | `src/lib.rs`, `vectors/device_document.json` |
 | `…/avb/Agent/state` and leaves | no | `listening` or `unavailable` with a reason | `src/lib.rs` |
-| `APK.audio/System/Counters/apkaudio-AVB-Milan` | no | `framesSeen`, `entitiesSeen` | `src/lib.rs:115` |
+| `APK.audio/System/Counters/apkaudio-AVB-Milan` | no | `framesSeen`, `entitiesSeen` | `src/lib.rs:121` |
 
 ## The device document
 
@@ -72,5 +72,30 @@ The source holds these names. Each one is not a contract, for the reason given.
 | Name | File and line | Why |
 |---|---|---|
 | `APK.audio/System/Protocols/avb/Device/00_0A_92_FF_FE_01_56_A3` | `SRC/src/lib.rs:673` | test value in unit test code: instance of pattern `APK.audio/System/Protocols/<protocol>/Device/<device path>` |
+
+## Additions from the line-by-line audit
+
+Paths follow the convention at the top of this page.
+
+### Device document, wire and tools
+
+| Contract | Detail | Kept at |
+|---|---|---|
+| Further document fields | `configuration_index`, `identify_control_index`, `interface_index`, `association_id`, `controller_capabilities_raw`, `supports_aem`, `talker_capabilities`, `listener_capabilities`; `status` = `identified` | `src/lib.rs:507-538` |
+| Capability names | the flag names of each capability word | `src/adp.rs:251-294` |
+| AECP | controller id from the MAC with `0A15`; identify blinks 10 s | `src/aecp.rs:146-151`, `src/identify.rs:18-24` |
+| Expiry | after `valid_time`, not less than 10 s; a restart is a fall of `available_index` of at least 16 | `src/lib.rs:109`, `:113`, `:478` |
+| Counters | every 30 s | `src/lib.rs:121`, `:295` |
+| `avdecc-identify` | flags `--list` or `-l`, `--seconds` or `-s`; exit codes 0, 1, 2 | `src/bin/avdecc-identify.rs` |
+
+## Audit coverage
+
+**Read line by line** (14 files): `.gitignore`, `Docker/docker-compose.yml`, `SRC/Cargo.toml`, `SRC/agent.toml`, `SRC/config.ini`, `SRC/src/adp.rs`, `SRC/src/aecp.rs`, `SRC/src/bin/apk-milan.rs`, `SRC/src/bin/avdecc-identify.rs`, `SRC/src/bin/avdecc-probe.rs`, `SRC/src/capture.rs`, `SRC/src/identify.rs`, `SRC/src/lib.rs`, `SRC/src/self_test.rs`.
+
+Limit of that reading: blank lines, comment-only `//` lines, lines that hold only a closing bracket, and inline `#[cfg(test)]` modules were left out. A line was cut at 300 characters.
+
+**Read in part** (the first lines, as a sample): `SRC/vectors/device_document.json`.
+
+**Not read:** `.github/workflows/ci.yml`.
 
 *Part of APK.audio. MIT Licence.*
