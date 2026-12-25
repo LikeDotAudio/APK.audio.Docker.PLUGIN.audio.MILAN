@@ -65,4 +65,12 @@ The binary is built on `apk-plugin-runner` (the `APK.plugin.SDK` repository). Th
 | Loopback telemetry | `GET /status` and `GET /telemetry` on `127.0.0.1:8194`; `APK_TELEMETRY_PORT` moves it, `0` turns it off | `SRC` `agent.toml` `[telemetry]`, `DISCOVERY.Engine/SRC/RUNNER/src/loopback.rs:53` |
 | Presence, retained | `APK.audio/Discovery/avb/{deviceId}`, plus a `presence_topic` leaf beside each device | `DISCOVERY.Engine/SRC/RUNNER/src/presence/mod.rs:4` |
 
+## Names in the source that are not contracts
+
+The source holds these names. Each one is not a contract, for the reason given.
+
+| Name | File and line | Why |
+|---|---|---|
+| `APK.audio/System/Protocols/avb/Device/00_0A_92_FF_FE_01_56_A3` | `SRC/src/lib.rs:673` | test value in unit test code: instance of pattern `APK.audio/System/Protocols/<protocol>/Device/<device path>` |
+
 *Part of APK.audio. MIT Licence.*
