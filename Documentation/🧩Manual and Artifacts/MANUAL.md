@@ -67,6 +67,6 @@ The tool switches the light off when it stops. The default time is 10 seconds.
 
 - The plugin reads ADP only. It does not read channel names or connections.
 - The only command that the repository sends is IDENTIFY.
-- The device documents are not retained. They are restated every 30 seconds.
+- The plugin does not retain the device documents. It publishes them again every 30 seconds.
 
 *Part of APK.audio. MIT Licence.*
