@@ -14,7 +14,7 @@ Every contract that this code keeps. Paths are under `SRC/`.
 
 ## The device document
 
-`vectors/device_document.json` is the golden document, `schema_version` 1. Its fields include `entity_id`, `entity_model_id`, `mac`, `oui`, `vendor`, `interface`, `talker_sources`, `listener_sinks`, the capability names with their `_raw` values, `gptp_grandmaster`, `gptp_domain`, `valid_time_s`, `available_index`, `milan`, `status`, `last_online`, `online_since`, `presence_topic`. A document is published again when a field other than `available_index` changes.
+`vectors/device_document.json` is the golden document, `schema_version` 1. Its fields include `entity_id`, `entity_model_id`, `mac`, `oui`, `vendor`, `interface`, `talker_sources`, `listener_sinks`, the capability names with their `_raw` values, `gptp_grandmaster`, `gptp_domain`, `valid_time_s`, `available_index`, `milan`, `status`, `last_online`, `online_since`, `presence_topic`. A document is published again when a field other than `available_index` changes. A test compares it with the code; set `APK_MILAN_REGEN_VECTORS` to write it again (`src/lib.rs:661`).
 
 ## Layer 2 protocol (IEEE 1722.1 and 1722)
 
